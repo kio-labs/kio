@@ -52,14 +52,17 @@ internal class InternalPgConnectionPool(
     private val connections = arrayOfNulls<PgConnection>(capacity)
 
     override suspend fun acquire(): PgConnection {
+        if (isClosed) {
+            throw IllegalStateException("Connection pool is closed")
+        }
         poolScope.ensureActive()
         connectionPermits.acquire()
 
         try {
-            poolScope.ensureActive()
             if (isClosed) {
                 throw IllegalStateException("Connection pool is closed")
             }
+            poolScope.ensureActive()
 
             if (availableConnections.isNotEmpty()) {
                 return availableConnections.removeLast()
@@ -88,9 +91,15 @@ internal class InternalPgConnectionPool(
     }
 
     override suspend fun close() {
+        if (isClosed) return
         isClosed = true
         try {
-            connections.forEach { it?.close() }
+            for (i in connections.indices) {
+                connections[i]?.also {
+                    connections[i] = null
+                    it.close()
+                }
+            }
         } finally {
             poolJob.cancel()
         }
