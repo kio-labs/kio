@@ -472,7 +472,8 @@ internal class InternalPgConnection(
     private val source = conn.source
     val mutex = Mutex()
 
-    override val coroutineContext: CoroutineContext = parentContext + Job()
+    private val connectionJob = Job(parentContext[Job])
+    override val coroutineContext: CoroutineContext = parentContext + connectionJob
 
     private val messageChannel = Channel<Message>()
     private val notificationChannel = Channel<PgNotification>(capacity = 64)
@@ -688,12 +689,15 @@ internal class InternalPgConnection(
         commandTags.lastOrNull() ?: ""
     }
 
-    override suspend fun close() {
-        messageDispatchJob.cancelAndJoin()
-        sink.writeTerminate()
-        sink.flush()
-
-        conn.close()
+    override suspend fun close() = withContext(NonCancellable) {
+        try {
+            messageDispatchJob.cancelAndJoin()
+            sink.writeTerminate()
+            sink.flush()
+        } finally {
+            connectionJob.cancel()
+            conn.close()
+        }
     }
 
     private suspend fun waitReadyAfterCancel() = withContext(NonCancellable) {

@@ -1,12 +1,18 @@
 package kio.postgres.conn
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withContext
 
-fun PgConnectionPool(
+fun CoroutineScope.PgConnectionPool(
     capacity: Int,
-    newConnection: suspend () -> PgConnection
+    newConnection: suspend CoroutineScope.() -> PgConnection
 ): PgConnectionPool {
-    return InternalPgConnectionPool(capacity, newConnection)
+    return InternalPgConnectionPool(this, capacity, newConnection)
 }
 
 interface PgConnectionPool {
@@ -29,9 +35,14 @@ suspend fun <T> PgConnectionPool.useConnection(block: suspend (PgConnection) -> 
 
 @PublishedApi
 internal class InternalPgConnectionPool(
+    parentScope: CoroutineScope,
     private val capacity: Int,
-    private val newConnection: suspend () -> PgConnection
+    private val newConnection: suspend CoroutineScope.() -> PgConnection
 ): PgConnectionPool {
+    private val poolJob = SupervisorJob(parentScope.coroutineContext[Job])
+    private val poolContext = parentScope.coroutineContext.minusKey(Job)
+    private val poolScope = CoroutineScope(poolContext + poolJob)
+
     var isClosed = false
         private set
 
@@ -41,9 +52,11 @@ internal class InternalPgConnectionPool(
     private val connections = arrayOfNulls<PgConnection>(capacity)
 
     override suspend fun acquire(): PgConnection {
+        poolScope.ensureActive()
         connectionPermits.acquire()
 
         try {
+            poolScope.ensureActive()
             if (isClosed) {
                 throw IllegalStateException("Connection pool is closed")
             }
@@ -53,8 +66,10 @@ internal class InternalPgConnectionPool(
             }
             check(size < capacity)
 
-            val newConnection = newConnection()
-            if (isClosed) {
+            val newConnection = withContext(poolContext) {
+                poolScope.newConnection()
+            }
+            if (isClosed || !poolScope.isActive) {
                 // Pool was closed in-between opening a new connection, close it and throw.
                 newConnection.close()
                 throw IllegalStateException("Connection pool is closed")
@@ -74,6 +89,10 @@ internal class InternalPgConnectionPool(
 
     override suspend fun close() {
         isClosed = true
-        connections.forEach { it?.close() }
+        try {
+            connections.forEach { it?.close() }
+        } finally {
+            poolJob.cancel()
+        }
     }
 }
