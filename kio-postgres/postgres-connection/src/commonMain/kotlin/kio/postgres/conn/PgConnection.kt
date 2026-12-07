@@ -1,7 +1,6 @@
 package kio.postgres.conn
 
 import kio.async.AsyncSink
-import kio.async.AsyncSource
 import kio.async.io.AsyncConnection
 import kio.async.io.buffered
 import kio.async.io.openConnection
@@ -11,8 +10,6 @@ import kio.postgres.protocol.readMessage
 import kio.postgres.protocol.writeBind
 import kio.postgres.protocol.writeCancelRequest
 import kio.postgres.protocol.writeCloseStatement
-import kio.postgres.protocol.writeCopyDone
-import kio.postgres.protocol.writeCopyFail
 import kio.postgres.protocol.writeExecute
 import kio.postgres.protocol.writeParse
 import kio.postgres.protocol.writeQuery
@@ -29,35 +26,20 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.io.Buffer
 import kotlinx.io.IOException
-import kotlinx.io.Sink
-import kotlinx.io.Source
 import kotlinx.io.readByteArray
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.serializer
 import kotlin.coroutines.CoroutineContext
-
-interface PgConnection {
-    suspend fun exec(sql: String): String
-    suspend fun exec(sql: String, parameters: PgParameterScope.() -> Unit): String
-    suspend fun waitNotification(): PgNotification
-    suspend fun copyTo(sql: String, sink: Sink): String
-    suspend fun copyFrom(sql: String, source: Source): String
-    suspend fun copyFrom(sql: String, source: AsyncSource): String
-    suspend fun sendCancelRequest()
-    suspend fun close()
-}
 
 interface PgStatement {
     val name: String
@@ -65,8 +47,6 @@ interface PgStatement {
 }
 
 suspend inline fun <reified P> PgConnection.prepare(sql: String, name: String): PgStatement {
-    this as InternalPgConnection
-
     val parameterSerializer = PostgresFormat.serializersModule.serializer<P>()
     val paramTypes = parameterSerializer.typeOids()
 
@@ -105,6 +85,12 @@ inline fun <reified R> PgConnection.query(stmt: PgStatement, crossinline paramet
 inline fun <reified P, reified R> PgConnection.query(stmt: PgStatement, params: P): Flow<R> =
     query(stmt, params, lock = true)
 
+suspend inline fun PgConnection.exec(sql: String): String =
+    exec(sql, lock = true)
+
+suspend fun PgConnection.exec(sql: String, parameters: PgParameterScope.() -> Unit): String =
+    exec(sql, parameters, lock = true)
+
 suspend inline fun <reified P> PgConnection.exec(sql: String, params: P): String =
     exec(sql, params, lock = true)
 
@@ -113,6 +99,164 @@ suspend inline fun <reified P> PgConnection.exec(stmt: PgStatement, params: P): 
 
 suspend fun PgConnection.exec(stmt: PgStatement, parameters: PgParameterScope.() -> Unit): String =
     exec(stmt, parameters, lock = true)
+
+suspend fun PgConnection.waitNotification(): PgNotification {
+    return notificationChannel.receive()
+}
+
+class PgConnection @PublishedApi internal constructor(
+    parentContext: CoroutineContext,
+    private val conn: AsyncConnection,
+    private val parameterStatuses: MutableMap<String, String> = mutableMapOf(),
+    private val host: String,
+    private val port: Int,
+    private val pid: Int,
+    private val secretKey: ByteArray,
+    private val onNotice: (PgException) -> Unit,
+) : CoroutineScope {
+    @PublishedApi internal val sink = conn.sink
+    private val source = conn.source
+    private val mutex = Mutex()
+
+    private val connectionJob = Job(parentContext[Job])
+    override val coroutineContext: CoroutineContext = parentContext + connectionJob
+
+    private val messageChannel = Channel<Message>()
+    internal val notificationChannel = Channel<PgNotification>(capacity = 64)
+
+    private val messageDispatchJob = launchMessageDispatchLoop()
+
+    private enum class ConnectionState {
+        IDLE,
+        BUSY,
+        CLOSING,
+    }
+
+    private var state = ConnectionState.IDLE
+
+    suspend fun sendCancelRequest() {
+        withContext(NonCancellable) {
+            val conn = openConnection(host, port).buffered()
+            try {
+                conn.sink.writeCancelRequest(processId = pid, secretKey = secretKey)
+                conn.sink.flush()
+            } finally {
+                conn.close()
+            }
+        }
+    }
+
+    suspend fun close() = withContext(NonCancellable) {
+        if (state == ConnectionState.CLOSING) return@withContext
+        state = ConnectionState.CLOSING
+        try {
+            messageDispatchJob.cancelAndJoin()
+            sink.writeTerminate()
+            sink.flush()
+        } finally {
+            connectionJob.cancel()
+            conn.close()
+        }
+    }
+
+    private fun launchMessageDispatchLoop() = launch {
+        try {
+            while (true) {
+                when (val msg = source.readMessage()) {
+// Query result
+                    Message.BindComplete,
+                    Message.CloseComplete,
+                    is Message.CommandComplete,
+                    is Message.CopyData,
+                    Message.CopyDone,
+                    is Message.CopyInResponse,
+                    is Message.CopyOutResponse,
+                    is Message.DataRow,
+                    Message.EmptyQueryResponse,
+                    Message.NoData,
+                    is Message.ParameterDescription,
+                    Message.ParseComplete,
+                    Message.PortalSuspended,
+                    is Message.ReadyForQuery,
+                    is Message.RowDescription -> messageChannel.send(msg)
+                    is Message.ErrorResponse -> {
+                        val isFatal = msg.errors.any {
+                            (it is ErrorField.SeverityUnlocalized || it is ErrorField.Severity) &&
+                                    (it.value == "FATAL" || it.value == "PANIC")
+                        }
+                        if (isFatal || (state != ConnectionState.BUSY && !mutex.isLocked)) {
+                            messageChannel.close(buildPgException(msg.errors))
+                            notificationChannel.close()
+                            break
+                        } else {
+                            messageChannel.send(msg)
+                        }
+                    }
+// Server notification
+                    is Message.ParameterStatus -> parameterStatuses[msg.name] = msg.value
+                    is Message.NoticeResponse -> onNotice(buildPgException(msg.errors))
+                    is Message.NotificationResponse -> notificationChannel.send(PgNotification(msg.processId, msg.channel, msg.message))
+// Ignore Authentication message
+                    else -> Unit
+                }
+            }
+        } catch (e: CancellationException) {
+            messageChannel.close()
+            notificationChannel.close()
+            throw e
+        } catch (e: Throwable) {
+            messageChannel.close(e)
+            notificationChannel.close(e)
+        }
+    }
+
+    internal fun isUsable(): Boolean = state == ConnectionState.IDLE && messageDispatchJob.isActive && !mutex.isLocked
+
+    @PublishedApi internal suspend fun readMessage() = messageChannel.receive()
+        .also {
+            if (it is Message.ReadyForQuery && state == ConnectionState.BUSY) {
+                state = ConnectionState.IDLE
+            }
+        }
+
+    @PublishedApi internal suspend fun <T> withLock(block: suspend () -> T): T {
+        mutex.lock()
+        return try {
+            block()
+        } finally {
+            mutex.unlock()
+        }
+    }
+
+    @PublishedApi internal suspend fun <T> withRequestCycle(lock: Boolean, sendQuery: suspend () -> Unit, parseResult: suspend () -> T) : T {
+
+        suspend fun execute(): T {
+            if (state == ConnectionState.CLOSING) {
+                throw IllegalStateException("Connection is closed")
+            }
+            state = ConnectionState.BUSY
+
+            withContext(NonCancellable) {
+                sendQuery()
+            }
+
+            return try {
+                currentCoroutineContext().ensureActive()
+                parseResult()
+            } finally {
+                if (state == ConnectionState.BUSY) {
+                    withContext(NonCancellable) { waitReadyOrThrow() }
+                }
+            }
+        }
+
+        return if (lock) {
+            withLock { execute() }
+        } else {
+            execute()
+        }
+    }
+}
 
 class PgParameterScope {
     @PublishedApi
@@ -201,8 +345,6 @@ class PgException(
 
 @PublishedApi
 internal suspend fun PgConnection.exec(stmt: PgStatement, parameters: PgParameterScope.() -> Unit, lock: Boolean): String {
-    this as InternalPgConnection
-
     val scope = PgParameterScope()
     scope.parameters()
     val values = scope.getParameterByteArray()
@@ -222,8 +364,6 @@ internal suspend fun PgConnection.exec(stmt: PgStatement, parameters: PgParamete
 
 @PublishedApi
 internal suspend inline fun <reified P> PgConnection.exec(stmt: PgStatement, params: P, lock: Boolean): String {
-    this as InternalPgConnection
-
     val parameterSerializer = PostgresFormat.serializersModule.serializer<P>()
     val values = PostgresFormat.encodeToByteArray(parameterSerializer, params)
     val parameterFormats = parameterSerializer.formats()
@@ -241,8 +381,6 @@ internal suspend inline fun <reified P> PgConnection.exec(stmt: PgStatement, par
 
 @PublishedApi
 internal suspend inline fun <reified P> PgConnection.exec(sql: String, params: P, lock: Boolean): String {
-    this as InternalPgConnection
-
     return withRequestCycle(
         lock,
         sendQuery = {
@@ -256,7 +394,6 @@ internal suspend inline fun <reified P> PgConnection.exec(sql: String, params: P
 
 @PublishedApi
 internal inline fun <reified R> PgConnection.query(sql: String, crossinline parameters: PgParameterScope.() -> Unit, lock: Boolean): Flow<R> {
-    this as InternalPgConnection
     val conn = this
     return flow {
         val resultSerializer = PostgresFormat.serializersModule.serializer<R>()
@@ -274,8 +411,6 @@ internal inline fun <reified R> PgConnection.query(sql: String, crossinline para
 
 @PublishedApi
 internal inline fun <reified P, reified R> PgConnection.query(stmt: PgStatement, params: P, lock: Boolean): Flow<R> {
-    this as InternalPgConnection
-
     val conn = this
     return flow {
         val parameterSerializer = PostgresFormat.serializersModule.serializer<P>()
@@ -297,7 +432,7 @@ internal inline fun <reified P, reified R> PgConnection.query(stmt: PgStatement,
 
 @PublishedApi
 internal inline fun <reified R> PgConnection.query(stmt: PgStatement, crossinline parameters: PgParameterScope.() -> Unit, lock: Boolean): Flow<R> {
-    this as InternalPgConnection
+    
     val conn = this
     return  flow {
         val scope = PgParameterScope()
@@ -319,35 +454,38 @@ internal inline fun <reified R> PgConnection.query(stmt: PgStatement, crossinlin
 }
 
 @PublishedApi
-internal suspend fun InternalPgConnection.exec(sql: String, lock: Boolean): String = withRequestCycle(
-    lock,
-    sendQuery = {
-        sink.writeQuery(sql)
-        sink.flush()
-    },
-    parseResult = {
-        waitReadyAndCollectCommandTags().lastOrNull() ?: ""
-    }
-)
+internal suspend fun PgConnection.exec(sql: String, lock: Boolean): String {
+    return withRequestCycle(
+        lock,
+        sendQuery = {
+            sink.writeQuery(sql)
+            sink.flush()
+        },
+        parseResult = {
+            waitReadyAndCollectCommandTags().lastOrNull() ?: ""
+        }
+    )
+}
 
 @PublishedApi
-internal suspend fun InternalPgConnection.exec(
+internal suspend fun PgConnection.exec(
     sql: String,
     parameters: PgParameterScope.() -> Unit,
     lock: Boolean
-): String = withRequestCycle(
-    lock,
-    sendQuery = {
-        sink.doQuery(sql, parameters, listOf(), true)
-    },
-    parseResult = {
-        waitReadyAndCollectCommandTags().lastOrNull() ?: ""
-    },
-)
+): String {
+    return withRequestCycle(
+        lock,
+        sendQuery = {
+            sink.doQuery(sql, parameters, listOf(), true)
+        },
+        parseResult = {
+            waitReadyAndCollectCommandTags().lastOrNull() ?: ""
+        },
+    )
+}
 
 @PublishedApi
 internal inline fun <reified P, reified R> PgConnection.query(sql: String, params: P, lock: Boolean): Flow<R> {
-    this as InternalPgConnection
     return flow {
         val resultSerializer = PostgresFormat.serializersModule.serializer<R>()
         withRequestCycle(
@@ -441,7 +579,7 @@ internal suspend fun execParams(
 @PublishedApi
 internal class InternalPgStatement(
     override val name: String,
-    val conn: InternalPgConnection
+    val conn: PgConnection
 ) : PgStatement {
     override suspend fun close() {
         conn.withRequestCycle(true,
@@ -458,282 +596,7 @@ internal class InternalPgStatement(
 }
 
 @PublishedApi
-internal class InternalPgConnection(
-    parentContext: CoroutineContext,
-    private val conn: AsyncConnection,
-    private val parameterStatuses: MutableMap<String, String> = mutableMapOf(),
-    private val host: String,
-    private val port: Int,
-    private val pid: Int,
-    private val secretKey: ByteArray,
-    private val onNotice: (PgException) -> Unit,
-) : PgConnection, CoroutineScope {
-    val sink = conn.sink
-    private val source = conn.source
-    val mutex = Mutex()
-
-    private val connectionJob = Job(parentContext[Job])
-    override val coroutineContext: CoroutineContext = parentContext + connectionJob
-
-    private val messageChannel = Channel<Message>()
-    private val notificationChannel = Channel<PgNotification>(capacity = 64)
-
-    private val messageDispatchJob = launchMessageDispatchLoop()
-
-    private var awaitingReady = true
-
-    private fun launchMessageDispatchLoop() = launch {
-        while (true) {
-            when (val msg = source.readMessage()) {
-// Query result
-                Message.BindComplete,
-                Message.CloseComplete,
-                is Message.CommandComplete,
-                is Message.CopyData,
-                Message.CopyDone,
-                is Message.CopyInResponse,
-                is Message.CopyOutResponse,
-                is Message.DataRow,
-                Message.EmptyQueryResponse,
-                is Message.ErrorResponse,
-                Message.NoData,
-                is Message.ParameterDescription,
-                Message.ParseComplete,
-                Message.PortalSuspended,
-                is Message.ReadyForQuery,
-                is Message.RowDescription -> messageChannel.send(msg)
-// Server notification
-                is Message.ParameterStatus -> parameterStatuses[msg.name] = msg.value
-                is Message.NoticeResponse -> onNotice(buildPgException(msg.errors))
-                is Message.NotificationResponse -> notificationChannel.send(PgNotification(msg.processId, msg.channel, msg.message))
-// Ignore Authentication message
-                else -> Unit
-            }
-        }
-    }
-
-    suspend fun readMessage() = messageChannel.receive()
-        .also {
-            if (it is Message.ReadyForQuery) {
-                awaitingReady = false
-            }
-        }
-
-    suspend fun <T> withLock(block: suspend () -> T): T {
-        mutex.lock()
-        return try {
-            block()
-        } finally {
-            mutex.unlock()
-        }
-    }
-
-    suspend fun <T> withRequestCycle(lock: Boolean, sendQuery: suspend () -> Unit, parseResult: suspend () -> T) : T {
-
-        suspend fun execute(): T {
-            awaitingReady = true
-
-            withContext(NonCancellable) {
-                sendQuery()
-            }
-
-            return try {
-                currentCoroutineContext().ensureActive()
-                parseResult()
-            } finally {
-                if (awaitingReady) {
-                    withContext(NonCancellable) { waitReadyOrThrow() }
-                }
-            }
-        }
-
-        return if (lock) {
-            withLock { execute() }
-        } else {
-            execute()
-        }
-    }
-
-    override suspend fun exec(sql: String): String = exec(sql, lock = true)
-
-    override suspend fun exec(sql: String, parameters: PgParameterScope.() -> Unit): String =  exec(sql, parameters, lock = true)
-
-    override suspend fun waitNotification(): PgNotification {
-        return notificationChannel.receive()
-    }
-
-    override suspend fun copyTo(sql: String, sink: Sink) = withRequestCycle(
-        true,
-        sendQuery = {
-            conn.sink.writeQuery(sql)
-            conn.sink.flush()
-        },
-        parseResult = {
-            var commandTag: String? = null
-            while (true) {
-                when (val msg = readMessage()) {
-                    Message.CopyDone -> {}
-                    is Message.CopyData -> {
-                        sink.write(msg.data)
-                    }
-
-                    is Message.ReadyForQuery -> break
-                    is Message.CommandComplete -> commandTag = msg.tag
-                    is Message.ErrorResponse -> throw buildPgException(msg.errors)
-                    else -> {}
-                }
-            }
-
-            commandTag ?: error("no command tag")
-        }
-    )
-
-    override suspend fun copyFrom(sql: String, source: Source): String {
-        return copyFromInternal(sql, { source.readAtMostTo(it) })
-    }
-
-    override suspend fun copyFrom(sql: String, source: AsyncSource): String {
-        return copyFromInternal(sql, { source.readAtMostTo(it) })
-    }
-
-    private suspend fun copyFromInternal(
-        sql: String,
-        readFunc: suspend (ByteArray) -> Int
-    ): String = withRequestCycle(
-        lock = true,
-        sendQuery = {
-            conn.sink.writeQuery(sql)
-            conn.sink.flush()
-        },
-        parseResult = {
-            transferCopyIn(readFunc)
-        }
-    )
-
-    private suspend inline fun transferCopyIn(
-        crossinline readFunc: suspend (ByteArray) -> Int
-    ): String = coroutineScope {
-        // Wait copy in response
-        var error: Message.ErrorResponse? = null
-        while (true) {
-            when (val message = readMessage()) {
-                is Message.ErrorResponse -> error = message
-                is Message.CopyInResponse -> if (error != null) throw buildPgException(error.errors) else break
-                else -> {}
-            }
-        }
-
-        val buf = ByteArray(8 * 1024)
-
-        var readException: IOException? = null
-        val sendJob = launch {
-            try {
-                while (true) {
-                    val read = readFunc(buf)
-
-                    if (read == -1) break
-
-                    conn.sink.writeByte('d'.code.toByte())
-                    conn.sink.writeInt(read + 4)
-                    conn.sink.write(buf, 0, read)
-                    conn.sink.flush()
-                }
-            } catch (e: CancellationException) {
-                // cancellation when sending data, send copy failed to server.
-                withContext(NonCancellable) {
-                    conn.sink.writeCopyFail(e.message ?: "cancelled")
-                    conn.sink.flush()
-                }
-                throw e
-            } catch (e: IOException) {
-                readException = e
-            }
-        }
-
-        var pgError: Message.ErrorResponse? = null
-        val receiveJob = launch {
-            while (true) {
-                when (val msg = readMessage()) {
-                    is Message.ErrorResponse -> {
-                        pgError = msg
-                        break
-                    }
-
-                    else -> {}
-                }
-            }
-        }
-
-        receiveJob.invokeOnCompletion { sendJob.cancel() }
-        sendJob.invokeOnCompletion { receiveJob.cancel() }
-
-        joinAll(receiveJob, sendJob)
-
-        if (readException == null || pgError != null) {
-            conn.sink.writeCopyDone()
-        } else {
-            conn.sink.writeCopyFail(readException.message ?: "Unknown err")
-        }
-        conn.sink.flush()
-
-        val commandTags = mutableListOf<String>()
-        while (true) {
-            when (val message = readMessage()) {
-                is Message.ErrorResponse -> pgError = message
-                is Message.CommandComplete -> commandTags.add(message.tag)
-                is Message.ReadyForQuery -> if (pgError != null) throw buildPgException(pgError.errors) else break
-                else -> {}
-            }
-        }
-
-        commandTags.lastOrNull() ?: ""
-    }
-
-    override suspend fun close() = withContext(NonCancellable) {
-        try {
-            messageDispatchJob.cancelAndJoin()
-            sink.writeTerminate()
-            sink.flush()
-        } finally {
-            connectionJob.cancel()
-            conn.close()
-        }
-    }
-
-    private suspend fun waitReadyAfterCancel() = withContext(NonCancellable) {
-        var pgException: PgException? = null
-        while (true) {
-            when (val message = readMessage()) {
-                is Message.ErrorResponse -> {
-                    val exception = buildPgException(message.errors)
-                    if (exception.code == "57014") {
-                        // ignore cancel error
-                    } else {
-                        pgException = exception
-                    }
-                }
-
-                is Message.ReadyForQuery -> if (pgException != null) throw pgException else break
-                else -> {}
-            }
-        }
-    }
-
-    override suspend fun sendCancelRequest() {
-        withContext(NonCancellable) {
-            val conn = openConnection(host, port).buffered()
-            try {
-                conn.sink.writeCancelRequest(processId = pid, secretKey = secretKey)
-                conn.sink.flush()
-            } finally {
-                conn.close()
-            }
-        }
-    }
-}
-
-@PublishedApi
-internal suspend fun InternalPgConnection.waitReadyAndCollectCommandTags(): List<String> {
+internal suspend fun PgConnection.waitReadyAndCollectCommandTags(): List<String> {
     val commandTags = mutableListOf<String>()
     var error: Message.ErrorResponse? = null
     while (true) {
@@ -749,7 +612,7 @@ internal suspend fun InternalPgConnection.waitReadyAndCollectCommandTags(): List
 }
 
 @PublishedApi
-internal suspend fun InternalPgConnection.waitReadyOrThrow() {
+internal suspend fun PgConnection.waitReadyOrThrow() {
     var error: Message.ErrorResponse? = null
     while (true) {
         when (val message = readMessage()) {
@@ -762,7 +625,7 @@ internal suspend fun InternalPgConnection.waitReadyOrThrow() {
 
 @PublishedApi
 internal suspend fun <T> FlowCollector<T>.emitRowUntilReadyOrThrow(
-    conn: InternalPgConnection,
+    conn: PgConnection,
     resultSerializer: KSerializer<T>
 ) {
     var error: Message.ErrorResponse? = null

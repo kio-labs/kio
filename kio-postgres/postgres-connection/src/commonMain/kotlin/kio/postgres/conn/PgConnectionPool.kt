@@ -2,6 +2,7 @@ package kio.postgres.conn
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -12,19 +13,10 @@ fun CoroutineScope.PgConnectionPool(
     capacity: Int,
     newConnection: suspend CoroutineScope.() -> PgConnection
 ): PgConnectionPool {
-    return InternalPgConnectionPool(this, capacity, newConnection)
-}
-
-interface PgConnectionPool {
-    suspend fun acquire(): PgConnection
-
-    fun recycle(connection: PgConnection)
-
-    suspend fun close()
+    return PgConnectionPool(this, capacity, newConnection)
 }
 
 suspend fun <T> PgConnectionPool.useConnection(block: suspend (PgConnection) -> T): T {
-    this as InternalPgConnectionPool
     val connection = acquire()
     return try {
         block(connection)
@@ -33,25 +25,21 @@ suspend fun <T> PgConnectionPool.useConnection(block: suspend (PgConnection) -> 
     }
 }
 
-@PublishedApi
-internal class InternalPgConnectionPool(
+class PgConnectionPool internal constructor(
     parentScope: CoroutineScope,
     private val capacity: Int,
     private val newConnection: suspend CoroutineScope.() -> PgConnection
-): PgConnectionPool {
+) {
     private val poolJob = SupervisorJob(parentScope.coroutineContext[Job])
     private val poolContext = parentScope.coroutineContext.minusKey(Job)
     private val poolScope = CoroutineScope(poolContext + poolJob)
 
-    var isClosed = false
-        private set
-
-    private var size = 0
+    private var isClosed = false
     private val connectionPermits = Semaphore(permits = capacity)
     private val availableConnections = ArrayDeque<PgConnection>(capacity)
-    private val connections = arrayOfNulls<PgConnection>(capacity)
+    private val connections = mutableSetOf<PgConnection>()
 
-    override suspend fun acquire(): PgConnection {
+    suspend fun acquire(): PgConnection {
         if (isClosed) {
             throw IllegalStateException("Connection pool is closed")
         }
@@ -64,20 +52,29 @@ internal class InternalPgConnectionPool(
             }
             poolScope.ensureActive()
 
-            if (availableConnections.isNotEmpty()) {
-                return availableConnections.removeLast()
+            while (availableConnections.isNotEmpty()) {
+                val candidate = availableConnections.removeLast()
+                if (candidate.isUsable()) {
+                    return candidate
+                }
+                connections.remove(candidate)
+                runCatching { candidate.close() }
+                if (isClosed) {
+                    throw IllegalStateException("Connection pool is closed")
+                }
+                poolScope.ensureActive()
             }
-            check(size < capacity)
+            check(connections.size < capacity)
 
             val newConnection = withContext(poolContext) {
                 poolScope.newConnection()
             }
             if (isClosed || !poolScope.isActive) {
                 // Pool was closed in-between opening a new connection, close it and throw.
-                newConnection.close()
+                runCatching { newConnection.close() }
                 throw IllegalStateException("Connection pool is closed")
             }
-            connections[size++] = newConnection
+            connections.add(newConnection)
             return newConnection
         } catch (t: Throwable) {
             connectionPermits.release()
@@ -85,21 +82,28 @@ internal class InternalPgConnectionPool(
         }
     }
 
-    override fun recycle(connection: PgConnection) {
-        availableConnections.addLast(connection)
+    suspend fun recycle(connection: PgConnection) {
+        val shouldClose = isClosed || !connection.isUsable()
+        if (shouldClose) {
+            connections.remove(connection)
+        } else {
+            availableConnections.addLast(connection)
+        }
         connectionPermits.release()
+
+        if (shouldClose) {
+            runCatching { connection.close() }
+        }
     }
 
-    override suspend fun close() {
+    suspend fun close() {
         if (isClosed) return
         isClosed = true
+        availableConnections.clear()
+        val toClose = connections.toList()
+        connections.clear()
         try {
-            for (i in connections.indices) {
-                connections[i]?.also {
-                    connections[i] = null
-                    it.close()
-                }
-            }
+            toClose.forEach { runCatching { it.close() } }
         } finally {
             poolJob.cancel()
         }

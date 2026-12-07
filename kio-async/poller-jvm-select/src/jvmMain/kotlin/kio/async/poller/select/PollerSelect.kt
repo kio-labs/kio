@@ -42,6 +42,11 @@ internal class PollerSelect : Poller, SuspendChannelIo {
     }
 
     override suspend fun awaitIo(handle: SelectionKeyWrapper, selectionKey: Int) = suspendCancellableCoroutine { c ->
+        val key = handle.channel.keyFor(selector)
+        if (!handle.channel.isOpen || key == null || !key.isValid) {
+            c.resume(Unit)
+            return@suspendCancellableCoroutine
+        }
         continuationMap[handle to selectionKey] = c
         c.invokeOnCancellation {
             continuationMap.remove(handle to selectionKey)

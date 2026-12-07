@@ -99,7 +99,7 @@ suspend fun CoroutineScope.openPgConnection(
         }
 
         check(pid != null && secretKey != null)
-        return InternalPgConnection(
+        return PgConnection(
             parentContext = coroutineContext,
             conn = conn,
             parameterStatuses = parameterStatuses,

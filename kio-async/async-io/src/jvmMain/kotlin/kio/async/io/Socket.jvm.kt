@@ -64,6 +64,7 @@ internal class ChannelRawAsyncConnection(
 
     override suspend fun close() {
         if (closed) return
+        closed = true
 
         channel.use { channel ->
             try {
