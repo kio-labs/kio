@@ -12,13 +12,13 @@ import kio.postgres.protocol.writeStartTlsMessage
 import kio.postgres.protocol.writeStartupMessage
 import kio.tls.SslConnection
 import kio.tls.TlsException
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.io.IOException
 import kotlin.experimental.xor
 import kotlin.io.encoding.Base64
 import kotlin.random.Random
 
-suspend fun openPgConnection(
+suspend fun CoroutineScope.openPgConnection(
     host: String,
     port: Int,
     user: String,
@@ -100,7 +100,7 @@ suspend fun openPgConnection(
 
         check(pid != null && secretKey != null)
         return InternalPgConnection(
-            parentContext = currentCoroutineContext(),
+            parentContext = coroutineContext,
             conn = conn,
             parameterStatuses = parameterStatuses,
             host = host,
