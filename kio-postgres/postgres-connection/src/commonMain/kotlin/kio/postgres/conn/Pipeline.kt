@@ -11,8 +11,6 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.serializer
 
 suspend inline fun <reified T> PgConnection.pipeline(crossinline block: suspend PipelineScope.() -> T): T {
-    this as InternalPgConnection
-
     return withLock {
         val scope = InternalPipelineScope(this)
         scope.block()
@@ -68,7 +66,7 @@ suspend inline fun <reified R> PipelineReceiveScope.receiveAsList(): List<R> {
 
 @PublishedApi
 internal class InternalPipelineSendScope(
-    val conn: InternalPgConnection
+    val conn: PgConnection
 ) : PipelineSendScope {
     override suspend fun exec(sql: String) {
         conn.sink.writeQuery(sql)
@@ -77,16 +75,15 @@ internal class InternalPipelineSendScope(
 
 @PublishedApi
 internal class InternalPipelineReceiveScope(
-    val conn: InternalPgConnection
+    val conn: PgConnection
 ) : PipelineReceiveScope {
     override suspend fun receive() {
         conn.waitCommandDoneOrThrow()
     }
 }
 
-@PublishedApi
-internal class InternalPipelineScope(
-    val conn: InternalPgConnection
+class InternalPipelineScope(
+    val conn: PgConnection
 ) : PipelineScope {
     private val exceptions = mutableListOf<PgException>()
 
@@ -136,7 +133,7 @@ internal class InternalPipelineScope(
 
 @PublishedApi
 internal suspend fun <T> FlowCollector<T>.emitRowUntilCommandDoneOrThrow(
-    conn: InternalPgConnection,
+    conn: PgConnection,
     resultSerializer: KSerializer<T>
 ) {
     while (true) {
@@ -159,7 +156,7 @@ internal suspend fun <T> FlowCollector<T>.emitRowUntilCommandDoneOrThrow(
 }
 
 @PublishedApi
-internal suspend fun InternalPgConnection.waitCommandDoneOrThrow() {
+internal suspend fun PgConnection.waitCommandDoneOrThrow() {
     while (true) {
         when (val message = readMessage()) {
             is Message.ErrorResponse -> throw buildPgException(message.errors)

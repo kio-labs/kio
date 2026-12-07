@@ -3,6 +3,7 @@ package kio.postgres.migration
 import kio.async.PollerFactory
 import kio.async.runPollEventLoop
 import kio.postgres.conn.PgConnection
+import kio.postgres.conn.exec
 import kio.postgres.conn.getEnv
 import kio.postgres.conn.openPgConnection
 import kotlinx.coroutines.withTimeout

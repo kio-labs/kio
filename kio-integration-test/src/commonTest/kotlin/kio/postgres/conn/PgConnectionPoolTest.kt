@@ -19,6 +19,7 @@ import kotlinx.serialization.Serializable
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -103,6 +104,81 @@ abstract class PgConnectionPoolTest {
             assertFailsWith<CancellationException> {
                 pool.acquire()
             }
+        }
+    }
+
+    @Test
+    fun recycleClosedConnectionReplacesItAndPreservesCapacityTest(): Unit = withTestPool(capacity = 1) { pool, createdCount ->
+        val pid1 = pool.useConnection { conn ->
+            conn.query<BackendPidRow>("select pg_backend_pid()").first().pid
+        }
+
+        val conn = pool.acquire()
+        conn.close()
+        pool.recycle(conn)
+
+        val pid2 = pool.useConnection { reused ->
+            reused.query<BackendPidRow>("select pg_backend_pid()").first().pid
+        }
+
+        assertNotEquals(pid1, pid2)
+        assertEquals(2, createdCount())
+    }
+
+    @Test
+    fun acquireDiscardsTerminatedIdleConnectionTest(): Unit = withTestPool(capacity = 2) { pool, createdCount ->
+        val conn1 = pool.acquire()
+        val pid1 = conn1.query<BackendPidRow>("select pg_backend_pid()").first().pid
+        val conn2 = pool.acquire()
+        val pid2 = conn2.query<BackendPidRow>("select pg_backend_pid()").first().pid
+
+        pool.recycle(conn1)
+        conn2.exec("select pg_terminate_backend($pid1)")
+        delay(50.milliseconds)
+
+        try {
+            val pid3 = pool.useConnection { conn ->
+                conn.query<BackendPidRow>("select pg_backend_pid()").first().pid
+            }
+            assertNotEquals(pid1, pid3)
+            assertNotEquals(pid2, pid3)
+            assertEquals(3, createdCount())
+        } finally {
+            pool.recycle(conn2)
+        }
+    }
+
+    @Test
+    fun failedNewConnectionReleasesPermitTest(): Unit {
+        var attempts = 0
+        withTestPool(
+            capacity = 1,
+            onNewConnection = {
+                if (++attempts == 1) {
+                    throw IllegalStateException("simulated connection failure")
+                }
+            }
+        ) { pool, createdCount ->
+            assertFailsWith<IllegalStateException> {
+                pool.acquire()
+            }
+
+            val pid = pool.useConnection { conn ->
+                conn.query<BackendPidRow>("select pg_backend_pid()").first().pid
+            }
+            assertTrue(pid > 0)
+            assertEquals(2, createdCount())
+        }
+    }
+
+    @Test
+    fun recycleAfterPoolClosedDoesNotThrowTest(): Unit = withTestPool(capacity = 1) { pool, _ ->
+        val conn = pool.acquire()
+        pool.close()
+        pool.recycle(conn)
+
+        assertFailsWith<IllegalStateException> {
+            pool.acquire()
         }
     }
 
