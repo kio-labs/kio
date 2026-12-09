@@ -232,18 +232,21 @@ private class BlockingAIOCoroutine<T>(
     }
 
     fun joinBlocking(): T {
-        while (true) {
-            dispatcher.doBlockPoll()
-
+        try {
             while (true) {
-                val hasNext = dispatcher.processNextEvent()
-                if (!hasNext) break
+                dispatcher.doBlockPoll()
+
+                while (true) {
+                    val hasNext = dispatcher.processNextEvent()
+                    if (!hasNext) break
+                }
+
+                if (isCompleted) break
             }
-
-            if (isCompleted) break
+        } finally {
+            dispatcher.shutdown()
+            dispatcher.close()
         }
-
-        dispatcher.close()
 
         return result?.getOrThrow() ?: throw IllegalStateException("No result???")
     }

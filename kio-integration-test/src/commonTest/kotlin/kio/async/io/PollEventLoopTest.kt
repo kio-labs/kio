@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
@@ -222,5 +223,30 @@ abstract class PollEventLoopTest {
         }
         delay(50.milliseconds)
         currentCoroutineContext().poller.shutdown()
+    }
+
+    @Test
+    fun closeWithoutCallingShutdown(): Unit = runPollEventLoop(factory) {
+        val server = tcpBind("127.0.0.1", 0)
+        val job = launch {
+            server.accept()
+        }
+        delay(50.milliseconds)
+        job.cancel()
+    }
+
+    @Test
+    fun exceptionPropagatesWithoutMaskingByClose() {
+        val ex = assertFailsWith<IllegalStateException> {
+            runPollEventLoop(factory) {
+                val server = tcpBind("127.0.0.1", 0)
+                launch {
+                    server.accept()
+                }
+                delay(50.milliseconds)
+                throw IllegalStateException("boom")
+            }
+        }
+        assertEquals("boom", ex.message)
     }
 }

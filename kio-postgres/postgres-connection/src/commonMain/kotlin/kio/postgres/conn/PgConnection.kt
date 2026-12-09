@@ -185,8 +185,9 @@ class PgConnection @PublishedApi internal constructor(
                                     (it.value == "FATAL" || it.value == "PANIC")
                         }
                         if (isFatal || (state != ConnectionState.BUSY && !mutex.isLocked)) {
-                            messageChannel.close(buildPgException(msg.errors))
-                            notificationChannel.close()
+                            val pgException = buildPgException(msg.errors)
+                            messageChannel.close(pgException)
+                            notificationChannel.close(pgException)
                             break
                         } else {
                             messageChannel.send(msg)
@@ -201,8 +202,8 @@ class PgConnection @PublishedApi internal constructor(
                 }
             }
         } catch (e: CancellationException) {
-            messageChannel.close()
-            notificationChannel.close()
+            messageChannel.close(e)
+            notificationChannel.close(e)
             throw e
         } catch (e: Throwable) {
             messageChannel.close(e)
