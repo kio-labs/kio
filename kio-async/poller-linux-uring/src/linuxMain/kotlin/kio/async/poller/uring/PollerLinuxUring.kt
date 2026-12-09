@@ -511,16 +511,25 @@ private class PollerLinuxUring(entries: Int) : Poller, SuspendIo {
         check(!closed)
         if (shuttingDown) return
         shuttingDown = true
+        try {
+            val cancellingIds = requestMap.values
+                .filterIsInstance<UringReq.Cancel>()
+                .map { it.requestId }
+                .toSet()
 
-        val requestIds = requestMap
-            .filterValues { it !is UringReq.Cancel }
-            .keys
-            .toList()
+            val requestIds = requestMap
+                .filterValues { it !is UringReq.Cancel }
+                .keys
+                .filter { it !in cancellingIds }
+                .toList()
 
-        requestIds.forEach(::cancelRequest)
+            requestIds.forEach(::cancelRequest)
 
-        while (requestMap.isNotEmpty()) {
-            poll(-1)
+            while (requestMap.isNotEmpty()) {
+                poll(-1)
+            }
+        } finally {
+            shuttingDown = false
         }
     }
 
