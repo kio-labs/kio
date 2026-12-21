@@ -1,11 +1,8 @@
 package kio.postgres.types
 
-import kotlinx.io.Buffer
-import kotlinx.io.readByteArray
 import kotlinx.serialization.BinaryFormat
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationStrategy
-import kotlinx.serialization.descriptors.StructureKind
 import kotlinx.serialization.modules.SerializersModule
 
 object PostgresFormat : BinaryFormat {
@@ -17,18 +14,17 @@ object PostgresFormat : BinaryFormat {
         serializer: SerializationStrategy<T>,
         value: T
     ): ByteArray {
-        val output = Buffer()
+        val output = PgByteArrayOutput()
         val encoder = PostgresEncoder(this, output)
         encoder.encodeSerializableValue(serializer, value)
-        val ret =  output.readByteArray()
-        return ret
+        return output.toByteArray()
     }
 
     override fun <T> decodeFromByteArray(
         deserializer: DeserializationStrategy<T>,
         bytes: ByteArray
     ): T {
-        val input = Buffer().apply { write(bytes) }
+        val input = PgByteArrayInput(bytes)
         val reader = PostgresDecoder(this, input)
         return reader.decodeSerializableValue(deserializer)
     }

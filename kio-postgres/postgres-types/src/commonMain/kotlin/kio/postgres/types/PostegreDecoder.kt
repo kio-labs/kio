@@ -1,12 +1,5 @@
 package kio.postgres.types
 
-import kotlinx.io.Buffer
-import kotlinx.io.Source
-import kotlinx.io.readByteArray
-import kotlinx.io.readCodePointValue
-import kotlinx.io.readDouble
-import kotlinx.io.readFloat
-import kotlinx.io.readString
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
@@ -29,7 +22,7 @@ internal interface PgCompositeDecoder : CompositeDecoder {
 @OptIn(ExperimentalSerializationApi::class)
 internal class PostgresDecoder(
     val postgres: PostgresFormat,
-    private val input: Buffer
+    private val input: PgByteArrayInput
 ) : AbstractDecoder(), Decoder, CompositeDecoder {
     override val serializersModule: SerializersModule = postgres.serializersModule
 
@@ -57,7 +50,7 @@ internal class PostgresDecoder(
 @OptIn(ExperimentalSerializationApi::class)
 private class InternalCompositePostgresDecoder(
     private val postegre: PostgresFormat,
-    private val input: Buffer,
+    private val input: PgByteArrayInput,
 ) : AbstractDecoder(), Decoder, CompositeDecoder {
     private val elementCount = input.readShort().toInt()
 
@@ -88,9 +81,9 @@ private class InternalCompositePostgresDecoder(
             }
 
             descriptor.kind == StructureKind.CLASS -> {
-                val buffer = Buffer()
-                val isNull = input.readPgElementTo(buffer)
-                PostgresCompositeDecoder(postegre, descriptor, buffer)
+                val length = input.readInt()
+                check(length >= 0) { "Unexpected null composite value" }
+                PostgresCompositeDecoder(postegre, descriptor, input)
             }
 
             else -> error("Not support ${descriptor.serialName}")
@@ -100,7 +93,7 @@ private class InternalCompositePostgresDecoder(
 
     override fun decodeNotNullMark(): Boolean {
         input.require(4)
-        val size = input.peek().readInt()
+        val size = input.peekInt()
         if (size == -1) {
             input.skip(4)
             return false
@@ -114,12 +107,12 @@ private class InternalCompositePostgresDecoder(
 internal class PostgresCompositeDecoder(
     val postegre: PostgresFormat,
     descriptor: SerialDescriptor,
-    val source: Buffer,
+    val input: PgByteArrayInput,
 ) : AbstractDecoder(), Decoder, CompositeDecoder {
     override val serializersModule: SerializersModule = postegre.serializersModule
 
     init {
-        check(source.readInt() == descriptor.elementsCount)
+        check(input.readInt() == descriptor.elementsCount)
     }
 
     override fun decodeSequentially(): Boolean = true
@@ -135,16 +128,16 @@ internal class PostgresCompositeDecoder(
         previousValue: T?
     ): T {
         val elementDescriptor = descriptor.getElementDescriptor(index)
-        val oid = source.readInt()
+        val oid = input.readInt()
         val decoder = when {
             elementDescriptor.isPostgresBuildInType() -> {
-                PostgresPrimitiveDecoder(postegre, source)
+                PostgresPrimitiveDecoder(postegre, input)
             }
 
             elementDescriptor.kind == StructureKind.CLASS -> {
-                val buffer = Buffer()
-                source.readPgElementTo(buffer)
-                PostgresCompositeDecoder(postegre, elementDescriptor, buffer)
+                val length = input.readInt()
+                check(length >= 0) { "Unexpected null composite element" }
+                PostgresCompositeDecoder(postegre, elementDescriptor, input)
             }
 
             else -> this
@@ -157,22 +150,22 @@ internal class PostgresCompositeDecoder(
 @OptIn(ExperimentalSerializationApi::class)
 internal class PostgresMultiRangeDecoder(
     val postegre: PostgresFormat,
-    val source: Buffer,
+    val input: PgByteArrayInput,
 ) : AbstractDecoder(), Decoder, CompositeDecoder {
-    private val size = source.readInt()
+    private val size = input.readInt()
 
     override val serializersModule: SerializersModule = postegre.serializersModule
 
     override fun decodeSequentially(): Boolean = true
 
     override fun decodeInt(): Int {
-        return source.readInt()
+        return input.readInt()
     }
 
     override fun beginStructure(descriptor: SerialDescriptor): CompositeDecoder {
         val decoder = when {
             descriptor.isPostgresRangeType() -> {
-                PostgresRangeDecoder(postegre, source)
+                PostgresRangeDecoder(postegre, input)
             }
 
             else -> error("not support decode ${descriptor.serialName} in multi-range decoder")
@@ -188,18 +181,19 @@ internal class PostgresMultiRangeDecoder(
 @OptIn(ExperimentalSerializationApi::class)
 internal class PostgresRangeDecoder(
     val postegre: PostgresFormat,
-    val source: Buffer,
+    val input: PgByteArrayInput,
 ) : AbstractDecoder(), Decoder, CompositeDecoder {
-    private val size = source.readInt()
+    private val size = input.readInt()
+    private val endOffset = input.offset + size
 
     override val serializersModule: SerializersModule = postegre.serializersModule
 
     override fun decodeByte(): Byte {
-        return source.readByte()
+        return input.readByte()
     }
 
     override fun decodeNotNullMark(): Boolean {
-        return !source.exhausted()
+        return input.offset < endOffset
     }
 
     override fun decodeSequentially(): Boolean = true
@@ -211,7 +205,7 @@ internal class PostgresRangeDecoder(
     override fun beginStructure(descriptor: SerialDescriptor): CompositeDecoder {
         val decoder = when {
             descriptor.isPostgresBuildInType() -> {
-                PostgresPrimitiveDecoder(postegre, source)
+                PostgresPrimitiveDecoder(postegre, input)
             }
 
             else -> error("not support ${descriptor.serialName} in range decoder")
@@ -224,22 +218,22 @@ internal class PostgresRangeDecoder(
 @OptIn(ExperimentalSerializationApi::class)
 internal class PostgresArrayDecoder(
     val postgres: PostgresFormat,
-    val source: Buffer,
+    val input: PgByteArrayInput,
 ) : AbstractDecoder(), Decoder, CompositeDecoder {
-    private val size = source.readInt()
+    private val size = input.readInt()
 
-    private val remainingBeforeArray = source.size
-    private val ndm = source.readInt()
-    private val hasNull = source.readInt() != 0
-    private val elementOid = source.readInt()
+    private val remainingBeforeArray = input.remaining
+    private val ndm = input.readInt()
+    private val hasNull = input.readInt() != 0
+    private val elementOid = input.readInt()
 
     private val dimensionLengthArray = IntArray(ndm)
     private val lowerBoundArray = IntArray(ndm)
 
     init {
         repeat(ndm) { i ->
-            dimensionLengthArray[i] = source.readInt()
-            lowerBoundArray[i] = source.readInt()
+            dimensionLengthArray[i] = input.readInt()
+            lowerBoundArray[i] = input.readInt()
         }
     }
 
@@ -275,7 +269,7 @@ internal class PostgresArrayDecoder(
 
         val decoder = when {
             elementDescriptor.isPostgresBuildInType() -> {
-                PostgresPrimitiveDecoder(postgres, source)
+                PostgresPrimitiveDecoder(postgres, input)
             }
 
             else -> this
@@ -291,8 +285,8 @@ internal class PostgresArrayDecoder(
             ListSerializer(deserializer),
         )
 
-        val consumed = remainingBeforeArray - source.size
-        check(consumed == size.toLong()) {
+        val consumed = remainingBeforeArray - input.remaining
+        check(consumed == size) {
             "Array size mismatch: expected $size bytes, consumed $consumed"
         }
 
@@ -304,27 +298,14 @@ internal class PostgresArrayDecoder(
     }
 }
 
-// Return if this element is null.
-private fun Source.readPgElementTo(buffer: Buffer): Boolean {
-    val columValueLength = readInt()
-    if (columValueLength < 0) {
-        // null detected, write to buffer.
-        buffer.writeInt(-1)
-        return true
-    } else {
-        readTo(buffer, columValueLength.toLong())
-        return false
-    }
-}
-
 @OptIn(ExperimentalSerializationApi::class)
 private class PostgresPrimitiveDecoder(
     postegre: PostgresFormat,
-    private val buffer: Buffer,
+    private val input: PgByteArrayInput,
 ) : AbstractDecoder(), PgDecoder, PgCompositeDecoder {
     override val serializersModule: SerializersModule = postegre.serializersModule
 
-    private val size = buffer.readInt()
+    private val size = input.readInt()
 
     override fun decodeElementIndex(descriptor: SerialDescriptor): Int {
         TODO("Not yet implemented")
@@ -334,43 +315,43 @@ private class PostgresPrimitiveDecoder(
         decodeByteArray()
 
     override fun decodeByteArray(): ByteArray {
-        return buffer.readByteArray()
+        return input.readByteArray(size)
     }
 
     override fun decodeChar(): Char {
-        return buffer.readCodePointValue().toChar()
+        return input.readUtf8CodePoint().toChar()
     }
 
     override fun decodeBoolean(): Boolean {
-        return buffer.readByte() == 1.toByte()
+        return input.readByte() == 1.toByte()
     }
 
     override fun decodeLong(): Long {
-        return buffer.readLong()
+        return input.readLong()
     }
 
     override fun decodeByte(): Byte {
-        return buffer.readByte()
+        return input.readByte()
     }
 
     override fun decodeInt(): Int {
-        return buffer.readInt()
+        return input.readInt()
     }
 
     override fun decodeShort(): Short {
-        return buffer.readShort()
+        return input.readShort()
     }
 
     override fun decodeString(): String {
-        return buffer.readString(size.toLong())
+        return input.readString(size)
     }
 
     override fun decodeFloat(): Float {
-        return buffer.readFloat()
+        return input.readFloat()
     }
 
     override fun decodeDouble(): Double {
-        return buffer.readDouble()
+        return input.readDouble()
     }
 
     override fun decodeNotNullMark(): Boolean {

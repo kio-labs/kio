@@ -1,10 +1,5 @@
 package kio.postgres.types
 
-import kotlinx.io.Buffer
-import kotlinx.io.Sink
-import kotlinx.io.writeDouble
-import kotlinx.io.writeFloat
-import kotlinx.io.writeString
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerializationStrategy
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -16,27 +11,27 @@ import kotlinx.serialization.modules.SerializersModule
 @OptIn(ExperimentalSerializationApi::class)
 internal class PostgresEncoder(
     private val postgres: PostgresFormat,
-    private val sink: Sink,
+    private val output: PgByteArrayOutput,
 ) : AbstractEncoder(), Encoder, CompositeEncoder {
     override val serializersModule: SerializersModule = postgres.serializersModule
 
     override fun encodeNull() {
-        sink.writeInt(-1)
+        output.writeInt(-1)
     }
 
     override fun beginStructure(descriptor: SerialDescriptor): CompositeEncoder {
         return when {
             descriptor.isPostgresBuildInType() -> {
-                PostgresPrimitiveEncoder(postgres, sink)
+                PostgresPrimitiveEncoder(postgres, output).apply { reserveLength() }
             }
 
             descriptor.isPostgresArrayType() -> {
-                PostgresArrayEncoder(postgres, sink)
+                PostgresArrayEncoder(postgres, output)
             }
 
             else -> {
-                sink.writeShort(descriptor.elementsCount.toShort())
-                InternalCompositePostgresEncoder(postgres, sink)
+                output.writeShort(descriptor.elementsCount.toShort())
+                InternalCompositePostgresEncoder(postgres, output)
             }
         }
     }
@@ -45,7 +40,7 @@ internal class PostgresEncoder(
 @OptIn(ExperimentalSerializationApi::class)
 private class InternalCompositePostgresEncoder(
     private val postgres: PostgresFormat,
-    private val sink: Sink,
+    private val output: PgByteArrayOutput,
 ) : AbstractEncoder(), Encoder, CompositeEncoder {
     override val serializersModule: SerializersModule = postgres.serializersModule
 
@@ -65,19 +60,19 @@ private class InternalCompositePostgresEncoder(
     override fun beginStructure(descriptor: SerialDescriptor): CompositeEncoder {
         val encoder = when {
             descriptor.isPostgresBuildInType() -> {
-                PostgresPrimitiveEncoder(postgres, sink)
+                PostgresPrimitiveEncoder(postgres, output).apply { reserveLength() }
             }
 
             descriptor.isPostgresMultiRangeType() -> {
-                PostgresMultiRangeEncoder(sink, postgres)
+                PostgresMultiRangeEncoder(output, postgres)
             }
 
             descriptor.isPostgresArrayType() -> {
-                PostgresArrayEncoder(postgres, sink)
+                PostgresArrayEncoder(postgres, output)
             }
 
             descriptor.isPostgresRangeType() -> {
-                PostgresRangeEncoder(sink, postgres)
+                PostgresRangeEncoder(output, postgres)
             }
 
             else -> this
@@ -88,21 +83,21 @@ private class InternalCompositePostgresEncoder(
 
     @ExperimentalSerializationApi
     override fun encodeNull() {
-        sink.writeInt(-1)
+        output.writeInt(-1)
     }
 }
 
 @OptIn(ExperimentalSerializationApi::class)
 private class PostgresMultiRangeEncoder(
-    private val sink: Sink,
+    private val output: PgByteArrayOutput,
     private val postgres: PostgresFormat,
 ) : AbstractEncoder(), Encoder, CompositeEncoder {
     override val serializersModule: SerializersModule = postgres.serializersModule
 
-    val tempBuffer = Buffer()
+    private val lengthPos = output.reserveInt()
 
     override fun encodeInt(value: Int) {
-        tempBuffer.writeInt(value)
+        output.writeInt(value)
     }
 
     override fun <T> encodeSerializableElement(
@@ -114,7 +109,7 @@ private class PostgresMultiRangeEncoder(
         val elementDescriptor = serializer.descriptor
         val encoder = when {
             elementDescriptor.isPostgresRangeType() -> {
-                PostgresRangeEncoder(tempBuffer, postgres)
+                PostgresRangeEncoder(output, postgres)
             }
 
             else -> error("not support encode ${elementDescriptor.serialName} in multi-range encoder.")
@@ -123,22 +118,21 @@ private class PostgresMultiRangeEncoder(
     }
 
     override fun endStructure(descriptor: SerialDescriptor) {
-        sink.writeInt(tempBuffer.size.toInt())
-        sink.write(tempBuffer, tempBuffer.size)
+        output.patchInt(lengthPos, output.size - lengthPos - 4)
     }
 }
 
 @OptIn(ExperimentalSerializationApi::class)
 private class PostgresRangeEncoder(
-    private val sink: Sink,
+    private val output: PgByteArrayOutput,
     private val postgres: PostgresFormat,
 ) : AbstractEncoder(), Encoder, CompositeEncoder {
     override val serializersModule: SerializersModule = postgres.serializersModule
 
-    val tempBuffer = Buffer()
+    private val lengthPos = output.reserveInt()
 
     override fun encodeByte(value: Byte) {
-        tempBuffer.writeByte(value)
+        output.writeByte(value)
     }
 
     override fun <T> encodeSerializableElement(
@@ -150,7 +144,7 @@ private class PostgresRangeEncoder(
         val elementDescriptor = descriptor.getElementDescriptor(index)
         val encoder = when {
             elementDescriptor.isPostgresBuildInType() -> {
-                PostgresPrimitiveEncoder(postgres, tempBuffer)
+                PostgresPrimitiveEncoder(postgres, output).apply { reserveLength() }
             }
             else -> error("not support type for ${elementDescriptor.serialName} in range encoder")
         }
@@ -158,15 +152,14 @@ private class PostgresRangeEncoder(
     }
 
     override fun endStructure(descriptor: SerialDescriptor) {
-        sink.writeInt(tempBuffer.size.toInt())
-        sink.write(tempBuffer, tempBuffer.size)
+        output.patchInt(lengthPos, output.size - lengthPos - 4)
     }
 }
 
 @OptIn(ExperimentalSerializationApi::class)
 internal class PostgresArrayEncoder(
     private val postgres: PostgresFormat,
-    private val sink: Sink,
+    private val output: PgByteArrayOutput,
 ) : AbstractEncoder(), Encoder, CompositeEncoder {
     override val serializersModule: SerializersModule = postgres.serializersModule
 
@@ -176,48 +169,43 @@ internal class PostgresArrayEncoder(
     ) {
         val elementOid = serializer.descriptor.postgresPrimitiveTypeOid()
         val collectionSize = pgArray.values.size
-        val tempBuffer = Buffer()
-        var hasNull = false
-
-        for (value in pgArray.values) {
-            val encoder = PostgresPrimitiveEncoder(postgres, tempBuffer)
-            encoder.encodeSerializableValue(serializer, value)
-
-            if (encoder.isMarkedNull) {
-                hasNull = true
-            }
-        }
-
         val ndim = pgArray.dimension
 
-        // write size header
-        val headerSize = (3 + 2 * ndim) * 4
-        val elementSize = tempBuffer.size
-        sink.writeInt(elementSize.toInt() + headerSize)
+        val totalSizePos = output.reserveInt()
 
         // write array header
-        sink.writeInt(ndim)
-        sink.writeInt(if (hasNull) 1 else 0)
-        sink.writeInt(elementOid)
+        output.writeInt(ndim)
+        val hasNullPos = output.reserveInt()
+        output.writeInt(elementOid)
 
         if (ndim == 1) {
             val dimLength = pgArray.lengths.getOrNull(0)
                 ?: collectionSize.div(ndim)
-            sink.writeInt(dimLength)
+            output.writeInt(dimLength)
             val lowerBound = pgArray.lowerBounds.getOrNull(0) ?: 1
-            sink.writeInt(lowerBound)
+            output.writeInt(lowerBound)
         } else {
             repeat(ndim) { i ->
                 val dimLength = pgArray.lengths.getOrNull(i)
                     ?: error("dimension length is required when setting array for $ndim dimension.")
-                sink.writeInt(dimLength)
+                output.writeInt(dimLength)
                 val lowerBound = pgArray.lowerBounds.getOrNull(i) ?: 1
-                sink.writeInt(lowerBound)
+                output.writeInt(lowerBound)
             }
         }
 
-        // write array elements
-        sink.write(tempBuffer, elementSize)
+        // write array elements directly into output, reusing a single primitive encoder
+        var hasNull = false
+        val elementEncoder = PostgresPrimitiveEncoder(postgres, output)
+        for (value in pgArray.values) {
+            elementEncoder.encodeSerializableValue(serializer, value)
+            if (elementEncoder.isMarkedNull) {
+                hasNull = true
+            }
+        }
+
+        output.patchInt(hasNullPos, if (hasNull) 1 else 0)
+        output.patchInt(totalSizePos, output.size - totalSizePos - 4)
     }
 }
 
@@ -232,70 +220,85 @@ internal interface PgCompositeEncoder : CompositeEncoder {
 @OptIn(ExperimentalSerializationApi::class)
 private class PostgresPrimitiveEncoder(
     postgres: PostgresFormat,
-    private val sink: Sink,
+    private val output: PgByteArrayOutput,
 ) : AbstractEncoder(), PgEncoder, PgCompositeEncoder {
     override val serializersModule: SerializersModule = postgres.serializersModule
 
-    private val tempBuffer = Buffer()
+    private var lengthPos = -1
     var isMarkedNull = false
+
+    fun reserveLength() {
+        isMarkedNull = false
+        lengthPos = output.reserveInt()
+    }
 
     override fun encodeByteArrayElement(descriptor: SerialDescriptor, index: Int, value: ByteArray) {
         if (encodeElement(descriptor, index)) encodeByteArray(value)
     }
 
-    override fun endStructure(descriptor: SerialDescriptor) {
-        if (isMarkedNull) {
-            // do nothing, because null is already encoded.
-        } else {
-            sink.writeInt(tempBuffer.size.toInt())
-            sink.write(tempBuffer, tempBuffer.size)
+    override fun beginStructure(descriptor: SerialDescriptor): CompositeEncoder {
+        if (lengthPos == -1) {
+            reserveLength()
         }
+        return this
+    }
+
+    override fun endStructure(descriptor: SerialDescriptor) {
+        if (!isMarkedNull) {
+            output.patchInt(lengthPos, output.size - lengthPos - 4)
+        }
+        lengthPos = -1
     }
 
     override fun encodeByteArray(value: ByteArray) {
-        tempBuffer.write(value)
+        output.writeBytes(value)
     }
 
     override fun encodeBoolean(value: Boolean) {
         val code = if (value) 1 else 0
-        tempBuffer.writeByte(code.toByte())
+        output.writeByte(code.toByte())
     }
 
     override fun encodeChar(value: Char) {
-        tempBuffer.writeString(value.toString())
+        output.writeUtf8Char(value)
     }
 
     override fun encodeLong(value: Long) {
-        tempBuffer.writeLong(value)
+        output.writeLong(value)
     }
 
     override fun encodeInt(value: Int) {
-        tempBuffer.writeInt(value)
+        output.writeInt(value)
     }
 
     override fun encodeByte(value: Byte) {
-        tempBuffer.writeByte(value)
+        output.writeByte(value)
     }
 
     override fun encodeShort(value: Short) {
-        tempBuffer.writeShort(value)
+        output.writeShort(value)
     }
 
     override fun encodeString(value: String) {
-        tempBuffer.writeString(value)
+        output.writeString(value)
     }
 
     override fun encodeFloat(value: Float) {
-        tempBuffer.writeFloat(value)
+        output.writeFloat(value)
     }
 
     override fun encodeDouble(value: Double) {
-        tempBuffer.writeDouble(value)
+        output.writeDouble(value)
     }
 
     @ExperimentalSerializationApi
     override fun encodeNull() {
         isMarkedNull = true
-        sink.writeInt(-1)
+        if (lengthPos != -1) {
+            output.patchInt(lengthPos, -1)
+            lengthPos = -1
+        } else {
+            output.writeInt(-1)
+        }
     }
 }
