@@ -1,7 +1,5 @@
 package kio.postgres.types
 
-import kotlinx.io.EOFException
-
 /**
  * Growable big-endian byte array output supporting length-prefix backpatching
  * so nested Postgres values can be encoded directly without intermediate Buffers.
@@ -158,7 +156,7 @@ internal class PgByteArrayInput(private val data: ByteArray) {
 
     fun require(byteCount: Int) {
         if (remaining < byteCount) {
-            throw EOFException("Expected $byteCount bytes, but only $remaining remaining")
+            throw IllegalStateException("Expected $byteCount bytes, but only $remaining remaining")
         }
     }
 
