@@ -15,9 +15,9 @@
  */
 package kio.http.internal.http2
 
-import kio.async.AsyncSource
 import kotlinx.io.IOException
 import kotlinx.io.Sink
+import kotlinx.io.Source
 import kotlinx.io.bytestring.ByteString
 
 /**
@@ -601,8 +601,8 @@ object Huffman {
     return ((bitCount + 7) shr 3).toInt() // Round up to an even byte.
   }
 
-  suspend fun decode(
-    source: AsyncSource,
+  fun decode(
+    source: Source,
     byteCount: Long,
     sink: Sink,
   ) {

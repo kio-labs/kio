@@ -15,7 +15,6 @@
  */
 package kio.http.internal.http2
 
-import kio.async.AsyncRawSource
 import kio.async.AsyncSource
 import kio.async.readByteArray
 import kio.async.readByteString
@@ -82,7 +81,7 @@ sealed interface Frame {
     ): Frame
 }
 
-context(_: Hpack.Reader, _: ContinuationSource, logger: Logger)
+context(_: Hpack.Reader, logger: Logger, _: Buffer)
 internal suspend fun AsyncSource.nextFrame(): Frame {
     // Frame header size.
     require(9)
@@ -257,7 +256,7 @@ private suspend fun AsyncSource.readWindowUpdate(
     return Frame.WindowUpdate(streamId, increment)
 }
 
-context(_: Hpack.Reader, _: ContinuationSource)
+context(_: Hpack.Reader, _: Logger, _: Buffer)
 private suspend fun AsyncSource.readHeaders(
     length: Int,
     flags: Int,
@@ -279,22 +278,58 @@ private suspend fun AsyncSource.readHeaders(
     return Frame.Headers(streamId, endStream, headerBlock)
 }
 
-context(hpackReader: Hpack.Reader, continuation: ContinuationSource)
-private suspend fun readHeaderBlock(
+context(hpackReader: Hpack.Reader, logger: Logger, buffer: Buffer)
+private suspend fun AsyncSource.readHeaderBlock(
     length: Int,
     padding: Int,
     flags: Int,
     streamId: Int,
 ): List<Header> {
-    continuation.left = length
-    continuation.padding = padding
-    continuation.flags = flags
-    continuation.streamId = streamId
-//
-//    // TODO: Concat multi-value headers with 0x0, except COOKIE, which uses 0x3B, 0x20.
-//    // http://tools.ietf.org/html/draft-ietf-httpbis-http2-17#section-8.1.2.5
-    hpackReader.readHeaders()
-    return hpackReader.getAndResetHeaderList()
+    try {
+        readHeaderBlockTo(buffer, length, padding, flags, streamId)
+        // TODO: Concat multi-value headers with 0x0, except COOKIE, which uses 0x3B, 0x20.
+        // http://tools.ietf.org/html/draft-ietf-httpbis-http2-17#section-8.1.2.5
+        hpackReader.readHeaders(buffer)
+        return hpackReader.getAndResetHeaderList()
+    } finally {
+        buffer.clear()
+    }
+}
+
+context(logger: Logger)
+private suspend fun AsyncSource.readHeaderBlockTo(
+    sink: Buffer,
+    initialLength: Int,
+    initialPadding: Int,
+    initialFlags: Int,
+    streamId: Int,
+) {
+    var left = initialLength
+    var padding = initialPadding
+    var flags = initialFlags
+
+    while (true) {
+        if (left > 0) {
+            readTo(sink, left.toLong())
+        }
+        if (padding > 0) {
+            skip(padding.toLong())
+            padding = 0
+        }
+        if (flags and Http2.FLAG_END_HEADERS != 0) {
+            return
+        }
+
+        // Read next CONTINUATION frame header.
+        require(9)
+        left = readMedium()
+        val type = readByte() and 0xff
+        flags = readByte() and 0xff
+        val continuationStreamId = readInt() and 0x7fffffff
+        logger.trace(frameLog(true, continuationStreamId, left, type, flags))
+        if (type != Http2.TYPE_CONTINUATION) throw IOException("$type != TYPE_CONTINUATION")
+        if (continuationStreamId != streamId) throw IOException("TYPE_CONTINUATION streamId changed")
+    }
 }
 
 private suspend fun AsyncSource.readPriority(
@@ -306,51 +341,6 @@ private suspend fun AsyncSource.readPriority(
     val streamDependency = w1 and 0x7fffffff
     val weight = (readByte() and 0xff) + 1
 //    handler.priority(streamId, streamDependency, weight, exclusive)
-}
-
-/**
- * Decompression of the header block occurs above the framing layer. This class lazily reads
- * continuation frames as they are needed by [Hpack.Reader.readHeaders].
- */
-internal class ContinuationSource(
-    private val source: AsyncSource,
-    private val logger: Logger
-) : AsyncRawSource {
-    var flags: Int = 0
-    var streamId: Int = 0
-
-    var left: Int = 0
-    var padding: Int = 0
-
-    override suspend fun readAtMostTo(sink: Buffer, byteCount: Long): Long {
-        while (left == 0) {
-            source.skip(padding.toLong())
-            padding = 0
-            if (flags and Http2.FLAG_END_HEADERS != 0) return -1L
-            readContinuationHeader()
-            // TODO: test case for empty continuation header?
-        }
-
-        val read = source.readAtMostTo(sink, minOf(byteCount, left.toLong()))
-        if (read == -1L) return -1L
-        left -= read.toInt()
-        return read
-    }
-
-    private suspend fun readContinuationHeader() {
-        val previousStreamId = streamId
-
-        val length = source.readMedium()
-        left = length
-        val type = source.readByte() and 0xff
-        flags = source.readByte() and 0xff
-        logger.trace(frameLog(true, streamId, length, type, flags))
-        streamId = source.readInt() and 0x7fffffff
-        if (type != Http2.TYPE_CONTINUATION) throw IOException("$type != TYPE_CONTINUATION")
-        if (streamId != previousStreamId) throw IOException("TYPE_CONTINUATION streamId changed")
-    }
-
-    override suspend fun close() = Unit
 }
 
 private suspend fun AsyncSource.readData(

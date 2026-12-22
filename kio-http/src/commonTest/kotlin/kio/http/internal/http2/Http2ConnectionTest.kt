@@ -524,15 +524,14 @@ private class Http2TestScope(
         }
     }
 
-    private val continuation = ContinuationSource(mockConn.serverWriteBackSource, mockLogger)
     private val hpackReader: Hpack.Reader =
         Hpack.Reader(
-            source = continuation,
             headerTableSizeSetting = 4096,
         )
+    private val headerBlockBuffer = Buffer()
 
     suspend fun takeFrame(block: suspend Frame.(AsyncSource) -> Unit) {
-        val frame = context(hpackReader, continuation, mockLogger) {
+        val frame = context(hpackReader, mockLogger, headerBlockBuffer) {
             withTimeout(100.milliseconds) {
                 mockConn.serverWriteBackSource.nextFrame()
             }

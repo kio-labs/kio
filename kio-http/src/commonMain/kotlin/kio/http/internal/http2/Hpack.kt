@@ -16,10 +16,6 @@
 package kio.http.internal.http2
 
 import io.ktor.utils.io.core.toByteArray
-import kio.async.AsyncRawSource
-import kio.async.AsyncSource
-import kio.async.buffered
-import kio.async.readByteArray
 import kio.http.internal.http2.Header.Companion.TARGET_AUTHORITY
 import kio.http.internal.http2.Header.Companion.TARGET_METHOD
 import kio.http.internal.http2.Header.Companion.TARGET_PATH
@@ -27,9 +23,7 @@ import kio.http.internal.http2.Header.Companion.TARGET_SCHEME
 import kio.http.internal.http2.Header.Companion.RESPONSE_STATUS
 import kotlinx.io.Buffer
 import kotlinx.io.IOException
-import kotlinx.io.RawSource
 import kotlinx.io.Source
-import kotlinx.io.buffered
 import kotlinx.io.bytestring.ByteString
 import kotlinx.io.bytestring.decodeToString
 import kotlinx.io.bytestring.startsWith
@@ -53,6 +47,11 @@ object Hpack {
     private const val PREFIX_5_BITS = 0x1f
     private const val PREFIX_6_BITS = 0x3f
     private const val PREFIX_7_BITS = 0x7f
+
+    /**
+     * Per-entry overhead of a header list entry, as defined by RFC 9113 section 6.5.2.
+     */
+    private const val HEADER_ENTRY_OVERHEAD = 32
 
     private const val SETTINGS_HEADER_TABLE_SIZE = 4_096
 
@@ -132,13 +131,11 @@ object Hpack {
     // http://tools.ietf.org/html/draft-ietf-httpbis-header-compression-12#section-3.1
     class Reader
     constructor(
-        source: AsyncRawSource,
         private val headerTableSizeSetting: Int,
         private var maxDynamicTableByteCount: Int = headerTableSizeSetting,
     ) {
         private val headerList = mutableListOf<Header>()
         private var headerListByteCount = 0L
-        private val source: AsyncSource = source.buffered()
 
         // Visible for testing.
         var dynamicTable = arrayOfNulls<Header>(8)
@@ -206,7 +203,8 @@ object Hpack {
          * Read `byteCount` bytes of headers from the source stream. This implementation does not
          * propagate the never indexed flag of a header.
          */
-        suspend fun readHeaders() {
+        @Throws(IOException::class)
+        fun readHeaders(source: Source) {
             while (!source.exhausted()) {
                 val b = source.readByte() and 0xff
                 when {
@@ -217,24 +215,24 @@ object Hpack {
 
                     b and 0x80 == 0x80 -> {
                         // 1NNNNNNN
-                        val index = readInt(b, PREFIX_7_BITS)
+                        val index = readInt(source, b, PREFIX_7_BITS)
                         readIndexedHeader(index - 1)
                     }
 
                     b == 0x40 -> {
                         // 01000000
-                        readLiteralHeaderWithIncrementalIndexingNewName()
+                        readLiteralHeaderWithIncrementalIndexingNewName(source)
                     }
 
                     b and 0x40 == 0x40 -> {
                         // 01NNNNNN
-                        val index = readInt(b, PREFIX_6_BITS)
-                        readLiteralHeaderWithIncrementalIndexingIndexedName(index - 1)
+                        val index = readInt(source, b, PREFIX_6_BITS)
+                        readLiteralHeaderWithIncrementalIndexingIndexedName(source, index - 1)
                     }
 
                     b and 0x20 == 0x20 -> {
                         // 001NNNNN
-                        maxDynamicTableByteCount = readInt(b, PREFIX_5_BITS)
+                        maxDynamicTableByteCount = readInt(source, b, PREFIX_5_BITS)
                         if (maxDynamicTableByteCount < 0 || maxDynamicTableByteCount > headerTableSizeSetting) {
                             throw IOException("Invalid dynamic table size update $maxDynamicTableByteCount")
                         }
@@ -243,13 +241,13 @@ object Hpack {
 
                     b == 0x10 || b == 0 -> {
                         // 000?0000 - Ignore never indexed bit.
-                        readLiteralHeaderWithoutIndexingNewName()
+                        readLiteralHeaderWithoutIndexingNewName(source)
                     }
 
                     else -> {
                         // 000?NNNN - Ignore never indexed bit.
-                        val index = readInt(b, PREFIX_4_BITS)
-                        readLiteralHeaderWithoutIndexingIndexedName(index - 1)
+                        val index = readInt(source, b, PREFIX_4_BITS)
+                        readLiteralHeaderWithoutIndexingIndexedName(source, index - 1)
                     }
                 }
             }
@@ -272,30 +270,41 @@ object Hpack {
         // referencedHeaders is relative to nextHeaderIndex + 1.
         private fun dynamicTableIndex(index: Int): Int = nextHeaderIndex + 1 + index
 
-        private suspend fun readLiteralHeaderWithoutIndexingIndexedName(index: Int) {
+        @Throws(IOException::class)
+        private fun readLiteralHeaderWithoutIndexingIndexedName(
+            source: Source,
+            index: Int,
+        ) {
             val name = getName(index)
-            val value = readByteString()
+            val value = readByteString(source)
             addHeader(Header(name, value))
         }
 
-        private suspend  fun readLiteralHeaderWithoutIndexingNewName() {
-            val name = checkLowercase(readByteString())
-            val value = readByteString()
+        @Throws(IOException::class)
+        private fun readLiteralHeaderWithoutIndexingNewName(source: Source) {
+            val name = checkLowercase(readByteString(source))
+            val value = readByteString(source)
             addHeader(Header(name, value))
         }
 
-        private suspend fun readLiteralHeaderWithIncrementalIndexingIndexedName(nameIndex: Int) {
+        @Throws(IOException::class)
+        private fun readLiteralHeaderWithIncrementalIndexingIndexedName(
+            source: Source,
+            nameIndex: Int,
+        ) {
             val name = getName(nameIndex)
-            val value = readByteString()
+            val value = readByteString(source)
             insertIntoDynamicTable(-1, Header(name, value))
         }
 
-        private suspend fun readLiteralHeaderWithIncrementalIndexingNewName() {
-            val name = checkLowercase(readByteString())
-            val value = readByteString()
+        @Throws(IOException::class)
+        private fun readLiteralHeaderWithIncrementalIndexingNewName(source: Source) {
+            val name = checkLowercase(readByteString(source))
+            val value = readByteString(source)
             insertIntoDynamicTable(-1, Header(name, value))
         }
 
+        @Throws(IOException::class)
         private fun getName(index: Int): ByteString =
             if (isStaticHeader(index)) {
                 STATIC_HEADER_TABLE[index].name
@@ -350,9 +359,12 @@ object Hpack {
             dynamicTableByteCount += delta
         }
 
-        private suspend fun readByte(): Int = source.readByte() and 0xff
+        @Throws(IOException::class)
+        private fun readByte(source: Source): Int = source.readByte() and 0xff
 
-        suspend fun readInt(
+        @Throws(IOException::class)
+        fun readInt(
+            source: Source,
             firstByte: Int,
             prefixMask: Int,
         ): Int {
@@ -370,7 +382,7 @@ object Hpack {
                 if (byteCount == 5) {
                     throw IOException("HPACK integer overflow")
                 }
-                val b = readByte()
+                val b = readByte(source)
                 byteCount++
                 val increment = (b and 0x7f).toLong() shl shift
                 if (increment > Int.MAX_VALUE.toLong() - result) {
@@ -384,10 +396,11 @@ object Hpack {
         }
 
         /** Reads a potentially Huffman encoded byte string. */
-        suspend fun readByteString(): ByteString {
-            val firstByte = readByte()
+        @Throws(IOException::class)
+        fun readByteString(source: Source): ByteString {
+            val firstByte = readByte(source)
             val huffmanDecode = firstByte and 0x80 == 0x80 // 1NNNNNNN
-            val length = readInt(firstByte, PREFIX_7_BITS).toLong()
+            val length = readInt(source, firstByte, PREFIX_7_BITS).toLong()
 
             // If the compressed or decompressed length exceeds the limit, don't even bother.
             if (headerListByteCount + length > HEADER_LIMIT) {
@@ -399,7 +412,7 @@ object Hpack {
                 Huffman.decode(source, length, decodeBuffer)
                 decodeBuffer.readByteString()
             } else {
-                ByteString(source.readByteArray(length.toInt()))
+                source.readByteString(length.toInt())
             }
         }
 
@@ -407,7 +420,9 @@ object Hpack {
         private fun addHeader(header: Header) {
             headerList.add(header)
 
-            val headerSize = header.name.size + header.value.size
+            // Include the per-entry overhead of RFC 9113 section 6.5.2, so the accounting
+            // also grows for headers whose name and value are both empty.
+            val headerSize = header.name.size + header.value.size + HEADER_ENTRY_OVERHEAD
             val newHeaderListSize = headerListByteCount + headerSize
             headerListByteCount = newHeaderListSize
             if (newHeaderListSize > HEADER_LIMIT) {

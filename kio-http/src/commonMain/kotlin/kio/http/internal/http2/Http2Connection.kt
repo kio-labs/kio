@@ -33,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.io.Buffer
 import kotlinx.coroutines.withContext
 import kotlinx.io.IOException
 import kotlinx.io.bytestring.ByteString
@@ -330,13 +331,9 @@ internal suspend inline fun Http2Connection.writeFrameNonCancellable(crossinline
 internal suspend fun Http2Connection.frameReadLoop(onFrame: () -> Unit = {}) {
     val http2Connection = this
     val source = http2Connection.socketConn.source
-    val continuation = ContinuationSource(source, h2Logger)
-    val hpackReader: Hpack.Reader =
-        Hpack.Reader(
-            source = continuation,
-            headerTableSizeSetting = 4096,
-        )
-    context(hpackReader, continuation, h2Logger) {
+    val hpackReader: Hpack.Reader = Hpack.Reader(headerTableSizeSetting = 4096)
+    val headerBlockBuffer = Buffer()
+    context(hpackReader, h2Logger, headerBlockBuffer) {
         while (true) {
             when (val frame = source.nextFrame()) {
                 is Frame.Headers -> {
