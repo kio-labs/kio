@@ -20,25 +20,25 @@ internal class PostgresEncoder(
     }
 
     override fun beginStructure(descriptor: SerialDescriptor): CompositeEncoder {
-        return when {
-            descriptor.isPostgresBuildInType() -> {
+        return when ((descriptor as? PgSerialDescriptor)?.pgKind) {
+            PgTypeKind.PRIMITIVE -> {
                 PostgresPrimitiveEncoder(postgres, output).apply { reserveLength() }
             }
 
-            descriptor.isPostgresArrayType() -> {
+            PgTypeKind.ARRAY -> {
                 PostgresArrayEncoder(postgres, output)
             }
 
             else -> {
                 output.writeShort(descriptor.elementsCount.toShort())
-                InternalCompositePostgresEncoder(postgres, output)
+                PostgresRowEncoder(postgres, output)
             }
         }
     }
 }
 
 @OptIn(ExperimentalSerializationApi::class)
-private class InternalCompositePostgresEncoder(
+private class PostgresRowEncoder(
     private val postgres: PostgresFormat,
     private val output: PgByteArrayOutput,
 ) : AbstractEncoder(), Encoder, CompositeEncoder {
@@ -58,27 +58,25 @@ private class InternalCompositePostgresEncoder(
     }
 
     override fun beginStructure(descriptor: SerialDescriptor): CompositeEncoder {
-        val encoder = when {
-            descriptor.isPostgresBuildInType() -> {
+        return when ((descriptor as? PgSerialDescriptor)?.pgKind) {
+            PgTypeKind.PRIMITIVE -> {
                 PostgresPrimitiveEncoder(postgres, output).apply { reserveLength() }
             }
 
-            descriptor.isPostgresMultiRangeType() -> {
+            PgTypeKind.MULTI_RANGE -> {
                 PostgresMultiRangeEncoder(output, postgres)
             }
 
-            descriptor.isPostgresArrayType() -> {
+            PgTypeKind.ARRAY -> {
                 PostgresArrayEncoder(postgres, output)
             }
 
-            descriptor.isPostgresRangeType() -> {
+            PgTypeKind.RANGE -> {
                 PostgresRangeEncoder(output, postgres)
             }
 
-            else -> this
+            null -> this
         }
-
-        return encoder
     }
 
     @ExperimentalSerializationApi
@@ -107,8 +105,8 @@ private class PostgresMultiRangeEncoder(
         value: T
     ) {
         val elementDescriptor = serializer.descriptor
-        val encoder = when {
-            elementDescriptor.isPostgresRangeType() -> {
+        val encoder = when ((elementDescriptor as? PgSerialDescriptor)?.pgKind) {
+            PgTypeKind.RANGE -> {
                 PostgresRangeEncoder(output, postgres)
             }
 
@@ -142,8 +140,8 @@ private class PostgresRangeEncoder(
         value: T
     ) {
         val elementDescriptor = descriptor.getElementDescriptor(index)
-        val encoder = when {
-            elementDescriptor.isPostgresBuildInType() -> {
+        val encoder = when (elementDescriptor.asPgDescriptor()?.pgKind) {
+            PgTypeKind.PRIMITIVE -> {
                 PostgresPrimitiveEncoder(postgres, output).apply { reserveLength() }
             }
             else -> error("not support type for ${elementDescriptor.serialName} in range encoder")
@@ -167,7 +165,8 @@ internal class PostgresArrayEncoder(
         serializer: SerializationStrategy<T>,
         pgArray: PgArray<T>,
     ) {
-        val elementOid = serializer.descriptor.postgresPrimitiveTypeOid()
+        val elementOid = serializer.descriptor.asPgDescriptor()?.oid
+            ?: error("Unsupported array element descriptor: ${serializer.descriptor.serialName}")
         val collectionSize = pgArray.values.size
         val ndim = pgArray.dimension
 

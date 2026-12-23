@@ -115,7 +115,7 @@ data class PgMultiRange<T>(val ranges: List<T>)
 
 object PostgresBoolSerializer : KSerializer<Boolean> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_BOOL_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_BOOL_SERIALIZER_BIN, oid = 16, arrayOid = 1000)
 
     override fun serialize(encoder: Encoder, value: Boolean) {
         encoder.encodeStructure(descriptor) {
@@ -132,7 +132,7 @@ object PostgresBoolSerializer : KSerializer<Boolean> {
 
 object PostgresCharSerializer : KSerializer<Char> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_CHAR_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_CHAR_SERIALIZER_BIN, oid = 18, arrayOid = 1002)
 
     override fun serialize(encoder: Encoder, value: Char) {
         encoder.encodeStructure(descriptor) {
@@ -149,7 +149,7 @@ object PostgresCharSerializer : KSerializer<Char> {
 
 object PostgresInt8Serializer : KSerializer<Long> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_INT8_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_INT8_SERIALIZER_BIN, oid = 20, arrayOid = 1016)
 
     override fun serialize(encoder: Encoder, value: Long) {
         encoder.encodeStructure(descriptor) {
@@ -166,7 +166,7 @@ object PostgresInt8Serializer : KSerializer<Long> {
 
 object PostgresInt2Serializer : KSerializer<Short> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_INT2_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_INT2_SERIALIZER_BIN, oid = 21, arrayOid = 1005)
 
     override fun serialize(encoder: Encoder, value: Short) {
         encoder.encodeStructure(descriptor) {
@@ -197,12 +197,12 @@ private interface AbstractPostgresInt4Serializer : KSerializer<Int> {
 
 object PostgresInt4Serializer : AbstractPostgresInt4Serializer {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_INT4_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_INT4_SERIALIZER_BIN, oid = 23, arrayOid = 1007)
 }
 
 object PostgresTextSerializer : KSerializer<String> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_TEXT_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_TEXT_SERIALIZER_BIN, oid = 25, arrayOid = 1009)
 
     override fun serialize(encoder: Encoder, value: String) {
         encoder.encodeStructure(descriptor) {
@@ -219,7 +219,7 @@ object PostgresTextSerializer : KSerializer<String> {
 
 object PostgresFloat4Serializer : KSerializer<Float> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_FLOAT4_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_FLOAT4_SERIALIZER_BIN, oid = 700, arrayOid = 1021)
 
     override fun serialize(encoder: Encoder, value: Float) {
         encoder.encodeStructure(descriptor) {
@@ -236,7 +236,7 @@ object PostgresFloat4Serializer : KSerializer<Float> {
 
 object PostgresFloat8Serializer : KSerializer<Double> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_FLOAT8_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_FLOAT8_SERIALIZER_BIN, oid = 701, arrayOid = 1022)
 
     override fun serialize(encoder: Encoder, value: Double) {
         encoder.encodeStructure(descriptor) {
@@ -253,7 +253,7 @@ object PostgresFloat8Serializer : KSerializer<Double> {
 
 object PostgresTimestampSerializer : KSerializer<LocalDateTime> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_TIMESTAMP_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_TIMESTAMP_SERIALIZER_BIN, oid = 1114, arrayOid = 1115)
 
     private val POSTGRES_EPOCH_MICROS =
         LocalDateTime.orNull(2000, 1, 1, 0, 0, 0)!!
@@ -280,7 +280,7 @@ object PostgresTimestampSerializer : KSerializer<LocalDateTime> {
 
 object PostgresTimestampTzSerializer : KSerializer<Instant> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_TIMESTAMPTZ_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_TIMESTAMPTZ_SERIALIZER_BIN, oid = 1184, arrayOid = 1185)
 
     private val POSTGRES_EPOCH_MICROS =
         LocalDateTime.orNull(2000, 1, 1, 0, 0, 0)!!
@@ -305,7 +305,7 @@ object PostgresTimestampTzSerializer : KSerializer<Instant> {
 
 object PostgresByteaSerializer : KSerializer<ByteArray> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_BYTEA_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_BYTEA_SERIALIZER_BIN, oid = 17, arrayOid = 1001)
 
     override fun serialize(encoder: Encoder, value: ByteArray) {
         encoder.encodeStructure(descriptor) {
@@ -324,7 +324,7 @@ object PostgresByteaSerializer : KSerializer<ByteArray> {
 
 object PostgresDateSerializer : KSerializer<LocalDate> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_DATE_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_DATE_SERIALIZER_BIN, oid = 1082, arrayOid = 1182)
 
     private val BASE_DATE = LocalDate.orNull(2000, 1, 1)!!
 
@@ -345,7 +345,7 @@ object PostgresDateSerializer : KSerializer<LocalDate> {
 
 object PostgresTimeSerializer : KSerializer<LocalTime> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_TIME_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_TIME_SERIALIZER_BIN, oid = 1083, arrayOid = 1183)
 
     override fun serialize(encoder: Encoder, value: LocalTime) {
         encoder.encodeStructure(descriptor) {
@@ -364,7 +364,7 @@ object PostgresTimeSerializer : KSerializer<LocalTime> {
 
 object PostgresUuidSerializer : KSerializer<Uuid> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_UUID_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_UUID_SERIALIZER_BIN, oid = 2950, arrayOid = 2951)
 
     override fun serialize(encoder: Encoder, value: Uuid) {
         encoder.encodeStructure(descriptor) {
@@ -384,7 +384,7 @@ object PostgresUuidSerializer : KSerializer<Uuid> {
 
 object PostgresPointSerializer : KSerializer<PgPoint> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_POINT_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_POINT_SERIALIZER_BIN, oid = 600, arrayOid = 1017)
 
     override fun serialize(encoder: Encoder, value: PgPoint) {
         encoder.encodeStructure(descriptor) {
@@ -407,7 +407,7 @@ object PostgresPointSerializer : KSerializer<PgPoint> {
 
 object PostgresLineSerializer : KSerializer<PgLine> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_LINE_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_LINE_SERIALIZER_BIN, oid = 628, arrayOid = 629)
 
     override fun serialize(encoder: Encoder, value: PgLine) {
         encoder.encodeStructure(descriptor) {
@@ -433,7 +433,7 @@ object PostgresLineSerializer : KSerializer<PgLine> {
 
 object PostgresLsegSerializer : KSerializer<PgLseg> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_LSEG_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_LSEG_SERIALIZER_BIN, oid = 601, arrayOid = 1018)
 
     override fun serialize(encoder: Encoder, value: PgLseg) {
         encoder.encodeStructure(descriptor) {
@@ -462,7 +462,7 @@ object PostgresLsegSerializer : KSerializer<PgLseg> {
 
 object PostgresBoxSerializer : KSerializer<PgBox> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_BOX_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_BOX_SERIALIZER_BIN, oid = 603, arrayOid = 1020)
 
     override fun serialize(encoder: Encoder, value: PgBox) {
         encoder.encodeStructure(descriptor) {
@@ -491,7 +491,7 @@ object PostgresBoxSerializer : KSerializer<PgBox> {
 
 object PostgresPathSerializer : KSerializer<PgPath> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_PATH_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_PATH_SERIALIZER_BIN, oid = 602, arrayOid = 1019)
 
     override fun serialize(encoder: Encoder, value: PgPath) {
         encoder.encodeStructure(descriptor) {
@@ -526,7 +526,7 @@ object PostgresPathSerializer : KSerializer<PgPath> {
 
 object PostgresPolygonSerializer : KSerializer<PgPolygon> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_POLYGON_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_POLYGON_SERIALIZER_BIN, oid = 604, arrayOid = 1027)
 
     override fun serialize(encoder: Encoder, value: PgPolygon) {
         encoder.encodeStructure(descriptor) {
@@ -559,7 +559,7 @@ object PostgresPolygonSerializer : KSerializer<PgPolygon> {
 
 object PostgresCircleSerializer : KSerializer<PgCircle> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_CIRCLE_SERIALIZER_BIN) {}
+        pgPrimitiveDescriptor(POSTGRES_CIRCLE_SERIALIZER_BIN, oid = 718, arrayOid = 719)
 
     override fun serialize(encoder: Encoder, value: PgCircle) {
         encoder.encodeStructure(descriptor) {
@@ -582,23 +582,28 @@ object PostgresCircleSerializer : KSerializer<PgCircle> {
 class PostgresArraySerializer<T>(
     private val elementSerializer: KSerializer<T>
 ) : KSerializer<PgArray<T>> {
-    override val descriptor: SerialDescriptor = buildClassSerialDescriptor(
-        ARRAY_TYPE,
-        elementSerializer.descriptor,
-    ) {
-        element(
-            "values",
-            ListSerializer(elementSerializer).descriptor,
-        )
-        element(
-            "lengths",
-            ListSerializer(Int.serializer()).descriptor,
-        )
-        element(
-            "lowerBounds",
-            ListSerializer(Int.serializer()).descriptor,
-        )
-    }
+    override val descriptor: SerialDescriptor = PgSerialDescriptor(
+        delegate = buildClassSerialDescriptor(
+            ARRAY_TYPE,
+            elementSerializer.descriptor,
+        ) {
+            element(
+                "values",
+                ListSerializer(elementSerializer).descriptor,
+            )
+            element(
+                "lengths",
+                ListSerializer(Int.serializer()).descriptor,
+            )
+            element(
+                "lowerBounds",
+                ListSerializer(Int.serializer()).descriptor,
+            )
+        },
+        oid = elementSerializer.descriptor.asPgDescriptor()?.arrayOid ?: 0,
+        arrayOid = 0,
+        pgKind = PgTypeKind.ARRAY,
+    )
 
     override fun serialize(encoder: Encoder, value: PgArray<T>) {
         encoder.encodeStructure(descriptor) {
@@ -619,7 +624,7 @@ class PostgresInt4RangeSerializer(
     override val dataSerializer: KSerializer<PgInt4>
 ) : PostgresRangeSerializer<PgInt4> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_RANGE_INT4_SERIALIZER_BIN)
+        pgRangeDescriptor(POSTGRES_RANGE_INT4_SERIALIZER_BIN, oid = 3904, arrayOid = 3905, dataSerializer.descriptor)
 
     override fun createPgRange(lower: PgInt4?, upper: PgInt4?, lowerBoundType: PgRange.BoundType, upperBoundType: PgRange.BoundType): PgRange<PgInt4> {
         return PgInt4Range(lower, upper, lowerBoundType, upperBoundType)
@@ -630,7 +635,7 @@ class PostgresInt8RangeSerializer(
     override val dataSerializer: KSerializer<PgInt8>
 ) : PostgresRangeSerializer<PgInt8> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_RANGE_INT8_SERIALIZER_BIN)
+        pgRangeDescriptor(POSTGRES_RANGE_INT8_SERIALIZER_BIN, oid = 3926, arrayOid = 3927, dataSerializer.descriptor)
 
     override fun createPgRange(lower: PgInt8?, upper: PgInt8?, lowerBoundType: PgRange.BoundType, upperBoundType: PgRange.BoundType): PgRange<PgInt8> {
         return PgInt8Range(lower, upper, lowerBoundType, upperBoundType)
@@ -641,7 +646,7 @@ class PostgresDateRangeSerializer(
     override val dataSerializer: KSerializer<PgDate>
 ) : PostgresRangeSerializer<PgDate> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_RANGE_DATE_SERIALIZER_BIN)
+        pgRangeDescriptor(POSTGRES_RANGE_DATE_SERIALIZER_BIN, oid = 3912, arrayOid = 3913, dataSerializer.descriptor)
 
     override fun createPgRange(lower: PgDate?, upper: PgDate?, lowerBoundType: PgRange.BoundType, upperBoundType: PgRange.BoundType): PgRange<PgDate> {
         return PgDateRange(lower, upper, lowerBoundType, upperBoundType)
@@ -652,7 +657,7 @@ class PostgresTimeStampRangeSerializer(
     override val dataSerializer: KSerializer<PgTimestamp>
 ) : PostgresRangeSerializer<PgTimestamp> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_RANGE_TIMESTAMP_SERIALIZER_BIN)
+        pgRangeDescriptor(POSTGRES_RANGE_TIMESTAMP_SERIALIZER_BIN, oid = 3908, arrayOid = 3909, dataSerializer.descriptor)
 
     override fun createPgRange(lower: PgTimestamp?, upper: PgTimestamp?, lowerBoundType: PgRange.BoundType, upperBoundType: PgRange.BoundType): PgRange<PgTimestamp> {
         return PgTsRange(lower, upper, lowerBoundType, upperBoundType)
@@ -663,7 +668,7 @@ class PostgresTimeStampTzRangeSerializer(
     override val dataSerializer: KSerializer<PgTimestampTz>
 ) : PostgresRangeSerializer<PgTimestampTz> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_RANGE_TIMESTAMPTZ_SERIALIZER_BIN)
+        pgRangeDescriptor(POSTGRES_RANGE_TIMESTAMPTZ_SERIALIZER_BIN, oid = 3910, arrayOid = 3911, dataSerializer.descriptor)
 
     override fun createPgRange(lower: PgTimestampTz?, upper: PgTimestampTz?, lowerBoundType: PgRange.BoundType, upperBoundType: PgRange.BoundType): PgRange<PgTimestampTz> {
         return PgTsTzRange(lower, upper, lowerBoundType, upperBoundType)
@@ -745,11 +750,6 @@ private interface PostgresRangeSerializer<T> : KSerializer<PgRange<T>> {
         }
     }
 
-    fun buildClassSerialDescriptor(name: String) = buildClassSerialDescriptor(name) {
-        element("lower", dataSerializer.descriptor)
-        element("upper", dataSerializer.descriptor)
-    }
-
     fun createPgRange(
         lower: T?,
         upper: T?,
@@ -774,35 +774,35 @@ class PostgresInt4MultiRangeSerializer(
     override val rangeSerializer: KSerializer<PgInt4Range>
 ): PostgresMultiRangeSerializer<PgInt4Range> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_MULTI_RANGE_INT4_SERIALIZER_BIN) {}
+        pgMultiRangeDescriptor(POSTGRES_MULTI_RANGE_INT4_SERIALIZER_BIN, oid = 4451, arrayOid = 6150)
 }
 
 class PostgresInt8MultiRangeSerializer(
     override val rangeSerializer: KSerializer<PgInt8Range>
 ): PostgresMultiRangeSerializer<PgInt8Range> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_MULTI_RANGE_INT8_SERIALIZER_BIN) {}
+        pgMultiRangeDescriptor(POSTGRES_MULTI_RANGE_INT8_SERIALIZER_BIN, oid = 4536, arrayOid = 6157)
 }
 
 class PostgresTimeStampMultiRangeSerializer(
     override val rangeSerializer: KSerializer<PgTsRange>
 ): PostgresMultiRangeSerializer<PgTsRange> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_MULTI_RANGE_TIMESTAMP_SERIALIZER_BIN) {}
+        pgMultiRangeDescriptor(POSTGRES_MULTI_RANGE_TIMESTAMP_SERIALIZER_BIN, oid = 4533, arrayOid = 6152)
 }
 
 class PostgresDateMultiRangeSerializer(
     override val rangeSerializer: KSerializer<PgDateRange>
 ): PostgresMultiRangeSerializer<PgDateRange> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_MULTI_RANGE_DATE_SERIALIZER_BIN) {}
+        pgMultiRangeDescriptor(POSTGRES_MULTI_RANGE_DATE_SERIALIZER_BIN, oid = 4535, arrayOid = 6155)
 }
 
 class PostgresTimeStampTzMultiRangeSerializer(
     override val rangeSerializer: KSerializer<PgDateRange>
 ): PostgresMultiRangeSerializer<PgDateRange> {
     override val descriptor: SerialDescriptor =
-        buildClassSerialDescriptor(POSTGRES_MULTI_RANGE_TIMESTAMPTZ_SERIALIZER_BIN) {}
+        pgMultiRangeDescriptor(POSTGRES_MULTI_RANGE_TIMESTAMPTZ_SERIALIZER_BIN, oid = 4534, arrayOid = 6153)
 }
 
 private interface PostgresMultiRangeSerializer<T> : KSerializer<PgMultiRange<T>> {
@@ -831,117 +831,26 @@ private interface PostgresMultiRangeSerializer<T> : KSerializer<PgMultiRange<T>>
     }
 }
 
-internal fun SerialDescriptor.postgresPrimitiveTypeOid(): Int {
-    val name = if (isNullable) serialName.removeSuffix("?") else serialName
-    return when (name) {
-        POSTGRES_BOOL_SERIALIZER_BIN -> 16
-        POSTGRES_CHAR_SERIALIZER_BIN -> 18
-        POSTGRES_INT8_SERIALIZER_BIN -> 20
-        POSTGRES_INT2_SERIALIZER_BIN -> 21
-        POSTGRES_INT4_SERIALIZER_BIN -> 23
-        POSTGRES_TEXT_SERIALIZER_BIN -> 25
-        POSTGRES_FLOAT4_SERIALIZER_BIN -> 700
-        POSTGRES_FLOAT8_SERIALIZER_BIN -> 701
-        POSTGRES_TIMESTAMP_SERIALIZER_BIN -> 1114
-        POSTGRES_TIMESTAMPTZ_SERIALIZER_BIN -> 1184
-        POSTGRES_BYTEA_SERIALIZER_BIN -> 17
-        POSTGRES_DATE_SERIALIZER_BIN -> 1082
-        POSTGRES_TIME_SERIALIZER_BIN -> 1083
-        POSTGRES_UUID_SERIALIZER_BIN -> 2950
-        POSTGRES_POINT_SERIALIZER_BIN -> 600
-        POSTGRES_LINE_SERIALIZER_BIN -> 628
-        POSTGRES_LSEG_SERIALIZER_BIN -> 601
-        POSTGRES_BOX_SERIALIZER_BIN -> 603
-        POSTGRES_PATH_SERIALIZER_BIN -> 602
-        POSTGRES_POLYGON_SERIALIZER_BIN -> 604
-        POSTGRES_CIRCLE_SERIALIZER_BIN -> 718
-        else -> error("Never ${this.serialName}")
-    }
-}
-
-internal fun SerialDescriptor.postgresRangeTypeOid(): Int {
-    val name = if (isNullable) serialName.removeSuffix("?") else serialName
-    return when (name) {
-        POSTGRES_RANGE_INT4_SERIALIZER_BIN -> 3904
-        POSTGRES_RANGE_INT8_SERIALIZER_BIN -> 3926
-        POSTGRES_RANGE_DATE_SERIALIZER_BIN -> 3912
-        POSTGRES_RANGE_TIMESTAMP_SERIALIZER_BIN -> 3908
-        POSTGRES_RANGE_TIMESTAMPTZ_SERIALIZER_BIN -> 3910
-        else -> error("Never ${this.serialName}")
-    }
-}
-
-internal fun SerialDescriptor.postgresMultiRangeTypeOid(): Int {
-    val name = if (isNullable) serialName.removeSuffix("?") else serialName
-    return when (name) {
-        POSTGRES_MULTI_RANGE_INT4_SERIALIZER_BIN -> 4451
-        POSTGRES_MULTI_RANGE_INT8_SERIALIZER_BIN -> 4536
-        POSTGRES_MULTI_RANGE_TIMESTAMP_SERIALIZER_BIN -> 4533
-        POSTGRES_MULTI_RANGE_DATE_SERIALIZER_BIN -> 4535
-        POSTGRES_MULTI_RANGE_TIMESTAMPTZ_SERIALIZER_BIN -> 4534
-        else -> error("Never ${this.serialName}")
-    }
-}
-
-internal fun SerialDescriptor.postegreArrayTypeOid(): Int {
-    val name = if (isNullable) serialName.removeSuffix("?") else serialName
-    return when (name) {
-        POSTGRES_BOOL_SERIALIZER_BIN -> 1000
-        POSTGRES_CHAR_SERIALIZER_BIN -> 1002
-        POSTGRES_INT8_SERIALIZER_BIN -> 1016
-        POSTGRES_INT2_SERIALIZER_BIN -> 1005
-        POSTGRES_INT4_SERIALIZER_BIN -> 1007
-        POSTGRES_TEXT_SERIALIZER_BIN -> 1009
-        POSTGRES_FLOAT4_SERIALIZER_BIN -> 1021
-        POSTGRES_FLOAT8_SERIALIZER_BIN -> 1022
-        POSTGRES_TIMESTAMP_SERIALIZER_BIN -> 1115
-        POSTGRES_TIMESTAMPTZ_SERIALIZER_BIN -> 1185
-        POSTGRES_BYTEA_SERIALIZER_BIN -> 1001
-        POSTGRES_DATE_SERIALIZER_BIN -> 1182
-        POSTGRES_TIME_SERIALIZER_BIN -> 1183
-        POSTGRES_UUID_SERIALIZER_BIN -> 2951
-        POSTGRES_POINT_SERIALIZER_BIN -> 1017
-        POSTGRES_LINE_SERIALIZER_BIN -> 629
-        POSTGRES_LSEG_SERIALIZER_BIN -> 1018
-        POSTGRES_BOX_SERIALIZER_BIN -> 1020
-        POSTGRES_PATH_SERIALIZER_BIN -> 1019
-        POSTGRES_POLYGON_SERIALIZER_BIN -> 1027
-        POSTGRES_CIRCLE_SERIALIZER_BIN -> 719
-        POSTGRES_RANGE_INT8_SERIALIZER_BIN -> 3927
-        POSTGRES_RANGE_DATE_SERIALIZER_BIN -> 3913
-        POSTGRES_RANGE_TIMESTAMP_SERIALIZER_BIN -> 3909
-        POSTGRES_RANGE_TIMESTAMPTZ_SERIALIZER_BIN -> 3911
-        POSTGRES_MULTI_RANGE_INT4_SERIALIZER_BIN -> 6150
-        POSTGRES_MULTI_RANGE_INT8_SERIALIZER_BIN -> 6157
-        POSTGRES_MULTI_RANGE_TIMESTAMP_SERIALIZER_BIN -> 6152
-        POSTGRES_MULTI_RANGE_DATE_SERIALIZER_BIN -> 6155
-        POSTGRES_MULTI_RANGE_TIMESTAMPTZ_SERIALIZER_BIN -> 6153
-        else -> error("Never ${this.serialName}")
-    }
-}
-
 fun getFormat(descriptor: SerialDescriptor): Short {
-    return when {
-        descriptor.kind == StructureKind.LIST -> 1
-        descriptor.isPostgresBuildInType() -> if (descriptor.isBinaryFormat()) 1 else 0
-        descriptor.isPostgresRangeType() -> if (descriptor.isBinaryFormat()) 1 else 0
-        descriptor.isPostgresMultiRangeType() -> if (descriptor.isBinaryFormat()) 1 else 0
-        else -> 1
-    }
+    if (descriptor.kind == StructureKind.LIST) return 1
+    val pg = descriptor.asPgDescriptor() ?: return 1
+    return if (pg.isBinary) 1 else 0
 }
 
 fun getTypeOid(descriptor: SerialDescriptor): Int {
-    return when {
-        descriptor.isPostgresArrayType() -> {
-            val childDescriptor = descriptor.getElementDescriptor(0).getElementDescriptor(0)
-            childDescriptor.postegreArrayTypeOid()
-        }
-
-        descriptor.isPostgresBuildInType() -> descriptor.postgresPrimitiveTypeOid()
-        descriptor.isPostgresRangeType() -> descriptor.postgresRangeTypeOid()
-        descriptor.isPostgresMultiRangeType() -> descriptor.postgresMultiRangeTypeOid()
-        else -> TODO("unsupported descriper name: ${descriptor.serialName}")
+    if (descriptor is PgSerialDescriptor) {
+        return descriptor.oid
     }
+    val pg = descriptor.asPgDescriptor()
+    if (pg != null) {
+        return pg.oid
+    }
+    if (descriptor.isNullable && descriptor.serialName.startsWith(ARRAY_TYPE)) {
+        val childDescriptor = descriptor.getElementDescriptor(0).getElementDescriptor(0)
+        return childDescriptor.asPgDescriptor()?.arrayOid
+            ?: error("Unsupported array element descriptor: ${childDescriptor.serialName}")
+    }
+    TODO("unsupported descriper name: ${descriptor.serialName}")
 }
 
 private const val PRIMITIVE_TYPE_PREFIX = "postegre.primitive.types"
@@ -950,21 +859,6 @@ private const val RANGE_TYPE_PREFIX = "postegre.range.types"
 private const val MULTI_RANGE_TYPE_PREFIX = "postegre.multirange.types"
 private const val BIN_FORMAT_SUFFIX = ".bin"
 private const val TEXT_FORMAT_SUFFIX = ".text"
-
-internal fun SerialDescriptor.isPostgresArrayType() =
-    this.serialName.startsWith(ARRAY_TYPE)
-
-internal fun SerialDescriptor.isPostgresBuildInType() =
-    this.serialName.startsWith(PRIMITIVE_TYPE_PREFIX)
-
-internal fun SerialDescriptor.isPostgresRangeType() =
-    this.serialName.startsWith(RANGE_TYPE_PREFIX)
-
-internal fun SerialDescriptor.isPostgresMultiRangeType() =
-    this.serialName.startsWith(MULTI_RANGE_TYPE_PREFIX)
-
-internal fun SerialDescriptor.isBinaryFormat() =
-    serialName.removeSuffix("?").endsWith(BIN_FORMAT_SUFFIX)
 
 private const val POSTGRES_INT8_SERIALIZER_BIN = "${PRIMITIVE_TYPE_PREFIX}.int8${BIN_FORMAT_SUFFIX}"
 private const val POSTGRES_INT4_SERIALIZER_BIN = "${PRIMITIVE_TYPE_PREFIX}.int4${BIN_FORMAT_SUFFIX}"

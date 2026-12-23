@@ -31,24 +31,24 @@ internal class PostgresDecoder(
     }
 
     override fun beginStructure(descriptor: SerialDescriptor): CompositeDecoder {
-        return when {
-            descriptor.isPostgresBuildInType() -> {
+        return when ((descriptor as? PgSerialDescriptor)?.pgKind) {
+            PgTypeKind.PRIMITIVE -> {
                 PostgresPrimitiveDecoder(postgres, input)
             }
 
-            descriptor.isPostgresArrayType() -> {
+            PgTypeKind.ARRAY -> {
                 PostgresArrayDecoder(postgres, input)
             }
 
             else -> {
-                InternalCompositePostgresDecoder(postgres, input)
+                PostgresRowDecoder(postgres, input)
             }
         }
     }
 }
 
 @OptIn(ExperimentalSerializationApi::class)
-private class InternalCompositePostgresDecoder(
+private class PostgresRowDecoder(
     private val postegre: PostgresFormat,
     private val input: PgByteArrayInput,
 ) : AbstractDecoder(), Decoder, CompositeDecoder {
@@ -63,32 +63,34 @@ private class InternalCompositePostgresDecoder(
     }
 
     override fun beginStructure(descriptor: SerialDescriptor): CompositeDecoder {
-        val decoder = when {
-            descriptor.isPostgresBuildInType() -> {
+        val pg = descriptor as? PgSerialDescriptor
+        return when (pg?.pgKind) {
+            PgTypeKind.PRIMITIVE -> {
                 PostgresPrimitiveDecoder(postegre, input)
             }
 
-            descriptor.isPostgresRangeType() -> {
+            PgTypeKind.RANGE -> {
                 PostgresRangeDecoder(postegre, input)
             }
 
-            descriptor.isPostgresMultiRangeType() -> {
+            PgTypeKind.MULTI_RANGE -> {
                 PostgresMultiRangeDecoder(postegre, input)
             }
 
-            descriptor.isPostgresArrayType() -> {
+            PgTypeKind.ARRAY -> {
                 PostgresArrayDecoder(postegre, input)
             }
 
-            descriptor.kind == StructureKind.CLASS -> {
-                val length = input.readInt()
-                check(length >= 0) { "Unexpected null composite value" }
-                PostgresCompositeDecoder(postegre, descriptor, input)
+            null -> {
+                if (descriptor.kind == StructureKind.CLASS) {
+                    val length = input.readInt()
+                    check(length >= 0) { "Unexpected null composite value" }
+                    PostgresCompositeDecoder(postegre, descriptor, input)
+                } else {
+                    error("Not support ${descriptor.serialName}")
+                }
             }
-
-            else -> error("Not support ${descriptor.serialName}")
         }
-        return decoder
     }
 
     override fun decodeNotNullMark(): Boolean {
@@ -129,8 +131,9 @@ internal class PostgresCompositeDecoder(
     ): T {
         val elementDescriptor = descriptor.getElementDescriptor(index)
         val oid = input.readInt()
+        val pgElement = elementDescriptor.asPgDescriptor()
         val decoder = when {
-            elementDescriptor.isPostgresBuildInType() -> {
+            pgElement?.pgKind == PgTypeKind.PRIMITIVE -> {
                 PostgresPrimitiveDecoder(postegre, input)
             }
 
@@ -163,14 +166,13 @@ internal class PostgresMultiRangeDecoder(
     }
 
     override fun beginStructure(descriptor: SerialDescriptor): CompositeDecoder {
-        val decoder = when {
-            descriptor.isPostgresRangeType() -> {
+        return when ((descriptor as? PgSerialDescriptor)?.pgKind) {
+            PgTypeKind.RANGE -> {
                 PostgresRangeDecoder(postegre, input)
             }
 
             else -> error("not support decode ${descriptor.serialName} in multi-range decoder")
         }
-        return decoder
     }
 
     override fun decodeElementIndex(descriptor: SerialDescriptor): Int {
@@ -203,15 +205,13 @@ internal class PostgresRangeDecoder(
     }
 
     override fun beginStructure(descriptor: SerialDescriptor): CompositeDecoder {
-        val decoder = when {
-            descriptor.isPostgresBuildInType() -> {
+        return when ((descriptor as? PgSerialDescriptor)?.pgKind) {
+            PgTypeKind.PRIMITIVE -> {
                 PostgresPrimitiveDecoder(postegre, input)
             }
 
             else -> error("not support ${descriptor.serialName} in range decoder")
         }
-
-        return decoder
     }
 }
 
@@ -263,12 +263,13 @@ internal class PostgresArrayDecoder(
             }
         }
 
-        check(elementOid == elementDescriptor.postgresPrimitiveTypeOid()) {
+        val pgElement = elementDescriptor.asPgDescriptor()
+        check(pgElement != null && elementOid == pgElement.oid) {
             "required oid is $elementOid. ${elementDescriptor.serialName}"
         }
 
-        val decoder = when {
-            elementDescriptor.isPostgresBuildInType() -> {
+        val decoder = when (pgElement.pgKind) {
+            PgTypeKind.PRIMITIVE -> {
                 PostgresPrimitiveDecoder(postgres, input)
             }
 
