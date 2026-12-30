@@ -5,13 +5,43 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.parsing.ParseException
 import io.ktor.http.HttpProtocolVersion
+import kio.async.AsyncSink
 import kio.async.AsyncSource
 import kio.async.indexOf
 import kio.async.readString
+import kio.async.writeString
 import kio.http.HttpRequestHead
 import kio.http.HttpResponseHead
 import kotlinx.io.EOFException
 import kotlinx.io.IOException
+
+suspend fun AsyncSink.writeRequestHead(head: HttpRequestHead) {
+    writeString(head.method.value)
+    writeByte(' '.code.toByte())
+    writeString(head.uri)
+    writeByte(' '.code.toByte())
+    writeString(head.version.toString())
+    writeString("\r\n")
+
+    head.headers.entries().forEach { (key, values) ->
+        for (value in values) {
+            writeString(key)
+            writeByte(':'.code.toByte())
+            writeByte(' '.code.toByte())
+            writeString(value)
+            writeString("\r\n")
+        }
+    }
+
+    writeString("\r\n")
+}
+
+fun isBodylessHttp1Response(statusCode: Int, method: HttpMethod): Boolean {
+    return method == HttpMethod.Head ||
+        statusCode in 100..199 ||
+        statusCode == 204 ||
+        statusCode == 304
+}
 
 suspend fun AsyncSource.parseRequestHead(): HttpRequestHead {
     val httpMethod = parseHttpMethod(readStringUntilSpace())
