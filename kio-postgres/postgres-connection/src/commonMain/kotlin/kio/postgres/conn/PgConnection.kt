@@ -3,7 +3,6 @@ package kio.postgres.conn
 import kio.async.AsyncSink
 import kio.async.io.AsyncConnection
 import kio.async.io.buffered
-import kio.async.io.openConnection
 import kio.postgres.protocol.ErrorField
 import kio.postgres.protocol.Message
 import kio.postgres.protocol.readMessage
@@ -108,8 +107,6 @@ class PgConnection @PublishedApi internal constructor(
     parentContext: CoroutineContext,
     private val conn: AsyncConnection,
     private val parameterStatuses: MutableMap<String, String> = mutableMapOf(),
-    private val host: String,
-    private val port: Int,
     private val pid: Int,
     private val secretKey: ByteArray,
     private val onNotice: (PgException) -> Unit,
@@ -133,18 +130,6 @@ class PgConnection @PublishedApi internal constructor(
     }
 
     private var state = ConnectionState.IDLE
-
-    suspend fun sendCancelRequest() {
-        withContext(NonCancellable) {
-            val conn = openConnection(host, port).buffered()
-            try {
-                conn.sink.writeCancelRequest(processId = pid, secretKey = secretKey)
-                conn.sink.flush()
-            } finally {
-                conn.close()
-            }
-        }
-    }
 
     suspend fun close() = withContext(NonCancellable) {
         if (state == ConnectionState.CLOSING) return@withContext

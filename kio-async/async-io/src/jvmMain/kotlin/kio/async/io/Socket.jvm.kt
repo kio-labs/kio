@@ -6,42 +6,58 @@ import kio.async.IoPoller
 import kio.async.SelectionKeyWrapper
 import kio.async.SuspendIo
 import kio.async.poller
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import kotlinx.io.Buffer
 import kotlinx.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.channels.SelectionKey
 import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
 
-actual suspend fun openConnection(
+actual suspend fun resolveDns(
     host: String,
     port: Int,
-): AsyncRawConnection {
+): Result<List<SocketAddress>> = withContext(Dispatchers.IO) {
+    runCatching {
+        InetAddress.getAllByName(host).map { addr ->
+            SocketAddress(InetSocketAddress(addr, port))
+        }
+    }
+}
+
+actual suspend fun connectTo(address: SocketAddress): Result<Socket> {
     val io = currentCoroutineContext().poller.io
     check(io is IoPoller)
     val channel = SocketChannel.open()
     val connectHandle = SelectionKeyWrapper(channel)
+    var connected = false
     try {
         channel.configureBlocking(false)
         io.attach(connectHandle, SelectionKey.OP_CONNECT)
 
-        channel.connect(InetSocketAddress(host, port))
-
-        while (true) {
-            io.connect(channel)
-
-            if (channel.finishConnect()) {
-                break
+        if (!channel.connect(address.value)) {
+            while (true) {
+                io.connect(channel)
+                if (channel.finishConnect()) {
+                    break
+                }
             }
         }
 
-        return ChannelRawAsyncConnection(io, channel)
+        connected = true
+        return Result.success(Socket(channel))
     } catch (t: Throwable) {
-        channel.close()
-        throw t
+        if (t is CancellationException) throw t
+        return Result.failure(t)
     } finally {
         io.detach(connectHandle, SelectionKey.OP_CONNECT)
+        if (!connected) {
+            channel.close()
+        }
     }
 }
 

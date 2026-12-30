@@ -1,6 +1,8 @@
 package kio.postgres.conn
 
 import kio.async.PollerFactory
+import kio.async.io.connectFirstAvailable
+import kio.async.io.resolveDns
 import kio.async.runPollEventLoop
 import kio.postgres.types.PgInt4
 import kio.tls.withClientTls
@@ -200,9 +202,10 @@ abstract class PgConnectionPoolTest {
             val pool = poolScope.PgConnectionPool(capacity) {
                 created++
                 onNewConnection()
-                openPgConnection(
-                    host = host,
-                    port = port,
+                val addresses = resolveDns(host, port).getOrThrow()
+                val socket = connectFirstAvailable(addresses).getOrThrow()
+                socket.asPgConnection(
+                    scope = poolScope,
                     user = user,
                     password = password,
                     database = database,

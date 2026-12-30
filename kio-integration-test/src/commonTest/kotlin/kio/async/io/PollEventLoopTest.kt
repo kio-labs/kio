@@ -194,7 +194,9 @@ abstract class PollEventLoopTest {
         val server = tcpBind("127.0.0.1", 0)
         val serverPort = server.getBoundPort().getOrThrow()
         val clientJob = launch {
-            val conn = openConnection("127.0.0.1", serverPort).buffered()
+            val conn = connectFirstAvailable(resolveDns("127.0.0.1", serverPort).getOrThrow()).getOrThrow()
+                .asAsyncConnection()
+                .buffered()
             conn.sink.writeInt(122)
             conn.sink.flush()
         }
