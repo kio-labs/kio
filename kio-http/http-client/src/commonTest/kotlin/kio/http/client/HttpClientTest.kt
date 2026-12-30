@@ -55,9 +55,10 @@ class HttpClientTest {
             assertEquals(200, getResp.status)
             assertEquals("hello,kio", getResp.readText())
 
-            // Intentionally do not read body on this request; next request should drain it
+            // Close unread body before sending the next request
             val ignoredResp = conn.get("/hello")
             assertEquals(200, ignoredResp.status)
+            ignoredResp.body.close()
 
             val postBody = Buffer().apply { writeString("ping-payload") }
             val postResp = conn.post("/echo", postBody)

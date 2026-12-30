@@ -8,7 +8,6 @@ import io.ktor.http.HttpProtocolVersion
 import io.ktor.http.HttpStatusCode
 import kio.async.AsyncRawSource
 import kio.async.AsyncSink
-import kio.async.AsyncSource
 import kio.async.buffered
 import kio.async.emptyAsyncRawSource
 import kio.async.io.AsyncConnection
@@ -28,14 +27,16 @@ fun AsyncConnection.asHttp1ClientConnection(
     hostHeader: String? = null,
 ): HttpClientConnection = Http1ClientConnection(this, hostHeader)
 
-private class Http1ClientConnection(
+internal class Http1ClientConnection(
     private val conn: AsyncConnection,
     private val hostHeader: String?,
 ) : HttpClientConnection {
     private val mutex = Mutex()
-    private var previousBody: AsyncSource? = null
+    private var bodyConsumed = true
     private var closed = false
     private var reusable = true
+
+    override fun isUsable(): Boolean = !closed && reusable && bodyConsumed && !mutex.isLocked
 
     override suspend fun request(
         method: HttpMethod,
@@ -47,9 +48,9 @@ private class Http1ClientConnection(
         if (closed || !reusable) {
             throw IOException("HTTP/1.1 connection is closed")
         }
-
-        previousBody?.close()
-        previousBody = null
+        if (!bodyConsumed) {
+            throw IOException("Previous HTTP/1.1 response body was not consumed")
+        }
 
         val headerBuilder = HeadersBuilder().apply {
             appendAll(headers)
@@ -95,28 +96,27 @@ private class Http1ClientConnection(
 
         val responseBody = when {
             isBodylessHttp1Response(responseHead.status, method) -> {
+                bodyConsumed = true
                 emptyAsyncRawSource().buffered()
             }
             responseHead.headers[HttpHeaders.TransferEncoding].equals("chunked", ignoreCase = true) -> {
-                conn.source.chunked().buffered()
+                trackBodyCompletion(conn.source.chunked()).buffered()
             }
             responseHead.headers.contains(HttpHeaders.ContentLength) -> {
                 val len = responseHead.headers[HttpHeaders.ContentLength]?.toLongOrNull()
                     ?: throw IOException("Invalid Content-Length header")
                 if (len <= 0L) {
+                    bodyConsumed = true
                     emptyAsyncRawSource().buffered()
                 } else {
-                    conn.source.limited(len).buffered()
+                    trackBodyCompletion(conn.source.limited(len)).buffered()
                 }
             }
             else -> {
                 reusable = false
+                bodyConsumed = false
                 conn.source
             }
-        }
-
-        if (reusable) {
-            previousBody = responseBody
         }
 
         HttpClientResponse(
@@ -125,6 +125,14 @@ private class Http1ClientConnection(
             headers = responseHead.headers,
             body = responseBody,
         )
+    }
+
+    private fun trackBodyCompletion(source: AsyncRawSource): AsyncRawSource {
+        if (!reusable) return source
+        bodyConsumed = false
+        return TrackedBodySource(source) {
+            bodyConsumed = true
+        }
     }
 
     override suspend fun close() {
@@ -178,4 +186,30 @@ private fun parseConnectionTokens(values: List<String>?): Set<String> {
         }
     }
     return tokens
+}
+
+private class TrackedBodySource(
+    private val delegate: AsyncRawSource,
+    private val onCompleted: () -> Unit,
+) : AsyncRawSource {
+    private var completed = false
+
+    override suspend fun readAtMostTo(sink: Buffer, byteCount: Long): Long {
+        val read = delegate.readAtMostTo(sink, byteCount)
+        if (read == -1L) {
+            markCompleted()
+        }
+        return read
+    }
+
+    override suspend fun close() {
+        delegate.close()
+        markCompleted()
+    }
+
+    private fun markCompleted() {
+        if (completed) return
+        completed = true
+        onCompleted()
+    }
 }

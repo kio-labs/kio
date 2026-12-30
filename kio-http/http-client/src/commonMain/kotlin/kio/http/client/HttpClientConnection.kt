@@ -11,6 +11,8 @@ import kio.async.readString
 import kotlinx.io.Buffer
 
 interface HttpClientConnection {
+    fun isUsable(): Boolean
+
     suspend fun request(
         method: HttpMethod,
         uri: String,
