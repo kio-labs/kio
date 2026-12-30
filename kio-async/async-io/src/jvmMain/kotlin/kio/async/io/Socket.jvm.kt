@@ -7,9 +7,7 @@ import kio.async.SelectionKeyWrapper
 import kio.async.SuspendIo
 import kio.async.poller
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.withContext
 import kotlinx.io.Buffer
 import kotlinx.io.IOException
 import java.net.InetAddress
@@ -21,11 +19,9 @@ import java.nio.channels.SocketChannel
 actual suspend fun resolveDns(
     host: String,
     port: Int,
-): Result<List<SocketAddress>> = withContext(Dispatchers.IO) {
-    runCatching {
-        InetAddress.getAllByName(host).map { addr ->
-            SocketAddress(InetSocketAddress(addr, port))
-        }
+): Result<List<SocketAddress>> = runCatching {
+    InetAddress.getAllByName(host).map { addr ->
+        SocketAddress(InetSocketAddress(addr, port))
     }
 }
 
