@@ -1,11 +1,13 @@
 package kio.postgres.migration
 
 import kio.async.PollerFactory
+import kio.async.io.connectFirstAvailable
+import kio.async.io.resolveDns
 import kio.async.runPollEventLoop
 import kio.postgres.conn.PgConnection
+import kio.postgres.conn.asPgConnection
 import kio.postgres.conn.exec
 import kio.postgres.conn.getEnv
-import kio.postgres.conn.openPgConnection
 import kotlinx.coroutines.withTimeout
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -75,9 +77,10 @@ abstract class PgMigrationTest {
             val port = getEnv("POSTGRES_PORT")?.toInt() ?: 5432
 
             withTimeout(1.seconds) {
-                val conn = openPgConnection(
-                    host = host,
-                    port = port,
+                val addresses = resolveDns(host, port).getOrThrow()
+                val socket = connectFirstAvailable(addresses).getOrThrow()
+                val conn = socket.asPgConnection(
+                    scope = this,
                     user = user,
                     password = password,
                     database = database,

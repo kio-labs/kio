@@ -12,15 +12,17 @@ import kio.async.posix
 import kotlinx.atomicfu.atomic
 import platform.posix.*
 import kotlinx.cinterop.*
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.allocPointerTo
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.io.Buffer
 import kotlinx.io.IOException
 import kotlin.Int
 
-@OptIn(ExperimentalForeignApi::class)
-actual suspend fun openConnection(host: String, port: Int): AsyncRawConnection = memScoped {
-    val poller = currentCoroutineContext().poller
-    val io = poller.io
+actual suspend fun resolveDns(
+    host: String,
+    port: Int
+): Result<List<SocketAddress>> = memScoped {
     val hints = alloc<addrinfo> {
         ai_family = AF_UNSPEC
         ai_socktype = SOCK_STREAM
@@ -28,52 +30,81 @@ actual suspend fun openConnection(host: String, port: Int): AsyncRawConnection =
         ai_flags = 0
     }
 
-    val result = allocPointerTo<addrinfo>()
+    val addrInfo = allocPointerTo<addrinfo>()
+    val rc = getaddrinfo(host, port.toString(), hints.ptr, addrInfo.ptr)
 
-    val rc = getaddrinfo(host, port.toString(), hints.ptr, result.ptr)
     if (rc != 0) {
-        freeaddrinfo(result.value)
-        throw IOException("getaddrinfo failed: ${gai_strerror(rc)?.toKString()}")
+        addrInfo.value?.let { freeaddrinfo(it) }
+        return@memScoped Result.failure(IOException("getaddrinfo failed: ${gai_strerror(rc)?.toKString()}"))
     }
 
     try {
-        var lastError: Throwable? = null
-        var ai = result.value
-
+        val result = mutableListOf<SocketAddress>()
+        val maxStorageSize = sizeOf<sockaddr_storage>()
+        var ai = addrInfo.value
         while (ai != null) {
-            val fd = io.posix.socket(ai.pointed.ai_family, ai.pointed.ai_socktype, ai.pointed.ai_protocol)
-            if (fd < 0) {
-                lastError = IOException(resultErrorMessage(fd))
-                ai = ai.pointed.ai_next
-                continue
+            val aiAddr = ai.pointed.ai_addr
+            val aiAddrLen = ai.pointed.ai_addrlen
+            if (aiAddr != null && aiAddrLen.toLong() <= maxStorageSize) {
+                val storage = alloc<sockaddr_storage>()
+                memcpy(storage.ptr, aiAddr, aiAddrLen.convert())
+                result.add(SocketAddress(storage.readValue()))
             }
-
-            try {
-                setNonBlocking(fd).let { ret ->
-                    if (ret < 0) {
-                        throw IOException("could not set socket non-blocking: ${resultErrorMessage(ret)}")
-                    }
-                }
-
-                val aiAddr = ai.pointed.ai_addr ?: throw IOException("no ai_addr value")
-                io.fdRegistration?.attachWrite(fd)
-                io.posix.connect(fd, aiAddr, ai.pointed.ai_addrlen)
-
-                return@memScoped FdRawAsyncConnection(poller = poller, fd = fd)
-            } catch (t: Throwable) {
-                lastError = t
-                io.fdRegistration?.detachWrite(fd)
-                io.posix.close(fd)
-                ai = ai.pointed.ai_next
-            }
+            ai = ai.pointed.ai_next
         }
 
-        throw IOException(lastError)
+        return@memScoped Result.success(result)
     } finally {
-        freeaddrinfo(result.value)
+        addrInfo.value?.let { freeaddrinfo(it) }
     }
 }
 
+@OptIn(UnsafeNumber::class)
+actual suspend fun connectTo(address: SocketAddress): Result<Socket> = memScoped {
+    val io = currentCoroutineContext().poller.io
+
+    val storage = address.value.getPointer(this)
+    val family = storage.pointed.ss_family.toInt()
+    val addrLen: socklen_t = when (family) {
+        AF_INET -> sizeOf<sockaddr_in>().convert()
+        AF_INET6 -> sizeOf<sockaddr_in6>().convert()
+        else -> return@memScoped Result.failure(IOException("Unsupported address family: $family"))
+    }
+
+    val fd = io.posix.socket(family, SOCK_STREAM, IPPROTO_TCP)
+    if (fd < 0) {
+        return@memScoped Result.failure(IOException("socket failed: ${resultErrorMessage(fd)}"))
+    }
+
+    var attached = false
+    var connected = false
+    try {
+        val nonBlockingRet = setNonBlocking(fd)
+        if (nonBlockingRet < 0) {
+            return@memScoped Result.failure(
+                IOException("could not set socket non-blocking: ${resultErrorMessage(nonBlockingRet)}")
+            )
+        }
+
+        io.fdRegistration?.attachWrite(fd)
+        attached = true
+
+        val connectRet = io.posix.connect(fd, storage.reinterpret(), addrLen)
+        if (connectRet < 0) {
+            return@memScoped Result.failure(IOException("connect failed: ${resultErrorMessage(connectRet)}"))
+        }
+
+        connected = true
+        Result.success(fd)
+    } finally {
+        if (!connected) {
+            if (attached) {
+                io.fdRegistration?.detachWrite(fd)
+            }
+            io.posix.close(fd)
+        }
+    }
+}
 
 actual suspend fun Socket.asAsyncConnection(): AsyncRawConnection {
     val poller = currentCoroutineContext().poller

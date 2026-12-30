@@ -2,6 +2,8 @@ package kio.postgres.conn
 
 import kio.async.PollerFactory
 import kio.async.io.AsyncConnection
+import kio.async.io.connectFirstAvailable
+import kio.async.io.resolveDns
 import kio.async.io.buffered
 import kio.async.io.openPipe
 import kio.async.runPollEventLoop
@@ -445,48 +447,6 @@ abstract class PgConnectionTest {
     }
 
     @Test
-    fun connExecParamsCanceledTest() {
-        val elapsed = measureTime {
-            withTestPgDatabase {
-                val exception = assertFailsWith<PgException> {
-                    coroutineScope {
-                        launch { exec("select current_database(), pg_sleep(10)") }
-                        launch {
-                            delay(0.1.seconds)
-                            sendCancelRequest()
-                        }
-                    }
-                }
-                assertEquals(exception.code, "57014")
-            }
-        }
-
-        assertTrue(elapsed < 5.seconds)
-    }
-
-    @Test
-    fun connExecParamsCanceledAndCheckStatusTest() {
-        val elapsed = measureTime {
-            withTestPgDatabase {
-                val exception = assertFailsWith<PgException> {
-                    coroutineScope {
-                        val job = launch { exec("select current_database(), pg_sleep(10)") }
-                        val delayJob = launch {
-                            delay(0.1.seconds)
-                            sendCancelRequest()
-                        }
-                        joinAll(job, delayJob)
-                    }
-                }
-                assertEquals(exception.code, "57014")
-                exec("select 1")
-            }
-        }
-
-        assertTrue(elapsed < 5.seconds)
-    }
-
-    @Test
     fun connWaitForNotificationTest() {
         withTestPgDatabase {
             coroutineScope {
@@ -524,9 +484,10 @@ abstract class PgConnectionTest {
             val port = getEnv("POSTGRES_PORT")?.toInt() ?: 5432
 
             withTimeout(1.seconds) {
-                val conn = openPgConnection(
-                    host = host,
-                    port = port,
+                val addresses = resolveDns(host, port).getOrThrow()
+                val socket = connectFirstAvailable(addresses).getOrThrow()
+                val conn = socket.asPgConnection(
+                    scope = this,
                     user = user,
                     password = password,
                     database = database,

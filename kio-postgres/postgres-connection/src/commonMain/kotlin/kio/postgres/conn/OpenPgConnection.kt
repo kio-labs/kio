@@ -1,8 +1,9 @@
 package kio.postgres.conn
 
 import kio.async.io.AsyncConnection
+import kio.async.io.Socket
+import kio.async.io.asAsyncConnection
 import kio.async.io.buffered
-import kio.async.io.openConnection
 import kio.postgres.protocol.Message
 import kio.postgres.protocol.readMessage
 import kio.postgres.protocol.writePassword
@@ -18,9 +19,8 @@ import kotlin.experimental.xor
 import kotlin.io.encoding.Base64
 import kotlin.random.Random
 
-suspend fun CoroutineScope.openPgConnection(
-    host: String,
-    port: Int,
+suspend fun Socket.asPgConnection(
+    scope: CoroutineScope,
     user: String,
     password: String? = null,
     database: String? = null,
@@ -29,9 +29,9 @@ suspend fun CoroutineScope.openPgConnection(
     onNotice: (PgException) -> Unit = {},
     tlsWrapper: ((AsyncConnection) -> AsyncConnection)? = null,
     tlsNegotiation: TlsNegotiation = TlsNegotiation.PREFER,
-    channelBinding: ChannelBinding = ChannelBinding.PREFER
+    channelBinding: ChannelBinding = ChannelBinding.PREFER,
 ): PgConnection {
-    val conn = openConnection(host, port).buffered()
+    val conn = asAsyncConnection().buffered()
         .negotiationTlsConnection(tlsNegotiation, tlsWrapper)
 
     val params = buildMap {
@@ -100,11 +100,9 @@ suspend fun CoroutineScope.openPgConnection(
 
         check(pid != null && secretKey != null)
         return PgConnection(
-            parentContext = coroutineContext,
+            parentContext = scope.coroutineContext,
             conn = conn,
             parameterStatuses = parameterStatuses,
-            host = host,
-            port = port,
             pid = pid,
             secretKey = secretKey,
             onNotice = onNotice,
