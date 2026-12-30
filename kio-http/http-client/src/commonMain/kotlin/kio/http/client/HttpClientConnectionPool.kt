@@ -8,13 +8,20 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
+import kotlin.time.Duration
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 fun CoroutineScope.HttpClientConnectionPool(
     capacity: Int,
+    maxIdleTime: Duration? = null,
     newConnection: suspend CoroutineScope.() -> HttpClientConnection,
 ): HttpClientConnectionPool {
     require(capacity > 0) { "Pool capacity must be positive, got $capacity" }
-    return HttpClientConnectionPool(this, capacity, newConnection)
+    require(maxIdleTime == null || maxIdleTime > Duration.ZERO) {
+        "Pool maxIdleTime must be positive, got $maxIdleTime"
+    }
+    return HttpClientConnectionPool(this, capacity, maxIdleTime, TimeSource.Monotonic, newConnection)
 }
 
 suspend fun <T> HttpClientConnectionPool.useConnection(block: suspend (HttpClientConnection) -> T): T {
@@ -32,15 +39,22 @@ suspend fun <T> HttpClientConnectionPool.useConnection(block: suspend (HttpClien
 class HttpClientConnectionPool internal constructor(
     parentScope: CoroutineScope,
     private val capacity: Int,
+    private val maxIdleTime: Duration? = null,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
     private val newConnection: suspend CoroutineScope.() -> HttpClientConnection,
 ) {
+    private data class PooledConnection(
+        val connection: HttpClientConnection,
+        val idleSince: TimeMark,
+    )
+
     private val poolJob = SupervisorJob(parentScope.coroutineContext[Job])
     private val poolContext = parentScope.coroutineContext.minusKey(Job)
     private val poolScope = CoroutineScope(poolContext + poolJob)
 
     private var isClosed = false
     private val connectionPermits = Semaphore(permits = capacity)
-    private val availableConnections = ArrayDeque<HttpClientConnection>(capacity)
+    private val availableConnections = ArrayDeque<PooledConnection>(capacity)
     private val connections = mutableSetOf<HttpClientConnection>()
 
     suspend fun acquire(): HttpClientConnection {
@@ -58,11 +72,12 @@ class HttpClientConnectionPool internal constructor(
 
             while (availableConnections.isNotEmpty()) {
                 val candidate = availableConnections.removeLast()
-                if (candidate.isUsable()) {
-                    return candidate
+                val expired = maxIdleTime != null && candidate.idleSince.elapsedNow() >= maxIdleTime
+                if (!expired && candidate.connection.isUsable()) {
+                    return candidate.connection
                 }
-                connections.remove(candidate)
-                runCatching { candidate.close() }
+                connections.remove(candidate.connection)
+                runCatching { candidate.connection.close() }
                 if (isClosed) {
                     throw IllegalStateException("Connection pool is closed")
                 }
@@ -90,7 +105,7 @@ class HttpClientConnectionPool internal constructor(
         if (shouldClose) {
             connections.remove(connection)
         } else {
-            availableConnections.addLast(connection)
+            availableConnections.addLast(PooledConnection(connection, timeSource.markNow()))
         }
         connectionPermits.release()
 

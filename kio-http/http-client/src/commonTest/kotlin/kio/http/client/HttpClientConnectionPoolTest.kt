@@ -25,12 +25,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.io.Buffer
+import kotlinx.io.EOFException
 import kotlinx.io.writeString
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
+import kotlin.time.TimeSource
 
 class HttpClientConnectionPoolTest {
     @Test
@@ -174,8 +179,116 @@ class HttpClientConnectionPoolTest {
         }
     }
 
+    @Test
+    fun failedRequestMarksConnectionUnusableAndEvictsFromPool() = runTest {
+        var created = 0
+        var closed = 0
+        val serverJobs = mutableListOf<kotlinx.coroutines.Job>()
+        lateinit var firstServerSink: AsyncRawSink
+
+        val route = Route().apply {
+            get("/ok") {
+                it.respondText("ok")
+            }
+        }
+
+        val pool = HttpClientConnectionPool(capacity = 1) {
+            created++
+            val clientToServer = openInMemoryPipe()
+            val serverToClient = openInMemoryPipe()
+
+            val clientRaw = object : AsyncRawConnection {
+                override val source: AsyncRawSource = serverToClient.source
+                override val sink: AsyncRawSink = clientToServer.sink
+                override suspend fun close() {
+                    closed++
+                    clientToServer.sink.close()
+                    serverToClient.source.close()
+                }
+            }
+
+            val serverRaw = object : AsyncRawConnection {
+                override val source: AsyncRawSource = clientToServer.source
+                override val sink: AsyncRawSink = serverToClient.sink
+                override suspend fun close() {
+                    serverToClient.sink.close()
+                    clientToServer.source.close()
+                }
+            }
+
+            val serverConn = serverRaw.buffered()
+            if (created == 1) {
+                firstServerSink = serverToClient.sink
+            }
+            serverJobs += launch(CoroutineLoggingBackend(NoOpLoggingBackEnd)) {
+                try {
+                    route.http1Connection(serverConn)
+                } catch (_: Throwable) {
+                } finally {
+                    serverConn.close()
+                }
+            }
+
+            clientRaw.buffered().asHttp1ClientConnection(hostHeader = "localhost:8080")
+        }
+
+        try {
+            assertEquals("ok", pool.useConnection { it.get("/ok").readText() })
+            assertEquals(1, created)
+            assertEquals(0, closed)
+
+            // Simulate remote server closing the idle keep-alive connection (EOF on response read)
+            firstServerSink.close()
+
+            assertFailsWith<EOFException> {
+                pool.useConnection { it.get("/ok").readText() }
+            }
+            assertEquals(1, closed)
+
+            // Next request should open a fresh connection instead of reusing the dead one
+            assertEquals("ok", pool.useConnection { it.get("/ok").readText() })
+            assertEquals(2, created)
+        } finally {
+            pool.close()
+            serverJobs.forEach { it.join() }
+        }
+    }
+
+    @Test
+    fun expiredIdleConnectionIsClosedAndReplaced() = runTest {
+        val timeSource = TestTimeSource()
+        withTestPool(
+            capacity = 1,
+            maxIdleTime = 30.seconds,
+            timeSource = timeSource,
+            configure = {
+                get("/ok") {
+                    it.respondText("ok")
+                }
+            },
+        ) { pool, createdCount, closedCount ->
+            assertEquals("ok", pool.useConnection { it.get("/ok").readText() })
+            assertEquals(1, createdCount())
+            assertEquals(0, closedCount())
+
+            // Before maxIdleTime: connection is reused
+            timeSource += 15.seconds
+            assertEquals("ok", pool.useConnection { it.get("/ok").readText() })
+            assertEquals(1, createdCount())
+            assertEquals(0, closedCount())
+
+            // At/past maxIdleTime: connection is evicted and replaced
+            timeSource += 30.seconds
+            assertEquals("ok", pool.useConnection { it.get("/ok").readText() })
+            assertEquals(2, createdCount())
+            assertEquals(1, closedCount())
+        }
+    }
+
     private suspend fun withTestPool(
         capacity: Int,
+        maxIdleTime: Duration? = null,
+        timeSource: TimeSource = TimeSource.Monotonic,
         configure: suspend Route.() -> Unit,
         block: suspend (HttpClientConnectionPool, createdCount: () -> Int, closedCount: () -> Int) -> Unit,
     ) = coroutineScope {
@@ -186,7 +299,12 @@ class HttpClientConnectionPoolTest {
         var closed = 0
         val serverJobs = mutableListOf<kotlinx.coroutines.Job>()
 
-        val pool = HttpClientConnectionPool(capacity = capacity) {
+        val pool = HttpClientConnectionPool(
+            parentScope = this,
+            capacity = capacity,
+            maxIdleTime = maxIdleTime,
+            timeSource = timeSource,
+        ) {
             created++
             val clientToServer = openInMemoryPipe()
             val serverToClient = openInMemoryPipe()
@@ -214,6 +332,7 @@ class HttpClientConnectionPoolTest {
             serverJobs += launch(CoroutineLoggingBackend(NoOpLoggingBackEnd)) {
                 try {
                     route.http1Connection(serverConn)
+                } catch (_: Throwable) {
                 } finally {
                     serverConn.close()
                 }
